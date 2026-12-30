@@ -10,27 +10,47 @@ const isVisible = ref(true);
 const isSweeping = ref(false);
 
 let textInterval = null;
+let holdTimer = null;
+let sweepTimer = null;
+
+function dismissIntro() {
+  if (isSweeping.value || !isVisible.value) return;
+  if (textInterval) clearInterval(textInterval);
+  if (holdTimer) clearTimeout(holdTimer);
+  isSweeping.value = true;
+  sweepTimer = setTimeout(() => {
+    isVisible.value = false;
+    emit('finish');
+  }, 360);
+}
 
 onMounted(() => {
+  try {
+    if (sessionStorage.getItem('jessy_intro_seen') === '1') {
+      isVisible.value = false;
+      emit('finish');
+      return;
+    }
+    sessionStorage.setItem('jessy_intro_seen', '1');
+  } catch {
+    // Ignore storage access errors in restricted contexts
+  }
+
   textInterval = setInterval(() => {
     currentLabel.value = LABELS_SINCE_1991[labelIndex.value % LABELS_SINCE_1991.length];
     labelIndex.value++;
-  }, 160);
+  }, 120);
 
-  // Sweep out after 1350ms
-  setTimeout(() => {
-    if (textInterval) clearInterval(textInterval);
-    isSweeping.value = true;
-    
-    setTimeout(() => {
-      isVisible.value = false;
-      emit('finish');
-    }, 800);
-  }, 1350);
+  // Quick crisp reveal on very first visit (~0.66s total including sweep)
+  holdTimer = setTimeout(() => {
+    dismissIntro();
+  }, 300);
 });
 
 onUnmounted(() => {
   if (textInterval) clearInterval(textInterval);
+  if (holdTimer) clearTimeout(holdTimer);
+  if (sweepTimer) clearTimeout(sweepTimer);
 });
 </script>
 
@@ -38,9 +58,10 @@ onUnmounted(() => {
   <div 
     v-if="isVisible"
     id="intro-loader" 
-    class="fixed inset-0 z-[9999] bg-[#fffdeb] flex flex-col items-center justify-center transition-all duration-[750ms] ease-[cubic-bezier(0.85,0,0.15,1)]"
+    @click="dismissIntro"
+    class="fixed inset-0 z-[9999] bg-[#fffdeb] dark:bg-[#140d1a] flex flex-col items-center justify-center transition-all duration-[350ms] ease-[cubic-bezier(0.85,0,0.15,1)] cursor-pointer"
     :class="[
-      isSweeping ? 'translate-y-[-100%] opacity-0 pointer-events-none' : 'pointer-events-auto translateY-0 opacity-100'
+      isSweeping ? 'translate-y-[-100%] opacity-0 pointer-events-none' : 'pointer-events-auto translate-y-0 opacity-100'
     ]"
   >
     <div class="flex flex-col items-center max-w-sm px-6 text-center">
@@ -56,14 +77,14 @@ onUnmounted(() => {
       </div>
 
       <!-- Custom Brand Info subtitle -->
-      <div class="mt-8 space-y-3 shrink-0 animate-stagger-2">
-        <h2 class="font-heading font-black text-[#863d96] text-xl tracking-widest uppercase">Jessy Juice</h2>
-        <span class="text-[9px] bg-[#863d96]/10 text-[#863d96] font-heading font-extrabold px-3 py-1.5 rounded-full uppercase tracking-wider block mx-auto w-max">
+      <div class="mt-6 space-y-2 shrink-0 animate-stagger-2">
+        <h2 class="font-heading font-black text-[#863d96] dark:text-[#fee33c] text-xl tracking-widest uppercase">Jessy Juice</h2>
+        <span class="text-[10px] bg-[#863d96]/10 dark:bg-white/10 text-[#863d96] dark:text-[#fee33c] font-heading font-extrabold px-3 py-1 rounded-full uppercase tracking-wider block mx-auto w-max">
           Batroun • Lebanon
         </span>
         
         <!-- Cycling progress indicator -->
-        <div class="flex items-center justify-center gap-2 pt-4 text-stone-500 font-semibold font-mono text-[10px]">
+        <div class="flex items-center justify-center gap-2 pt-2 text-stone-500 dark:text-stone-300 font-semibold font-mono text-[10px]">
           <span class="inline-block w-2 h-2 rounded-full bg-secondary animate-pulse"></span>
           <span>{{ currentLabel }}</span>
         </div>
@@ -74,20 +95,19 @@ onUnmounted(() => {
 
 <style scoped>
 @keyframes springZoom {
-  0% { transform: scale(0.65); opacity: 0; }
-  60% { transform: scale(1.06); opacity: 1; }
-  85% { transform: scale(0.97); }
+  0% { transform: scale(0.8); opacity: 0; }
+  70% { transform: scale(1.04); opacity: 1; }
   100% { transform: scale(1); opacity: 1; }
 }
 @keyframes staggerFadeUp {
-  0% { transform: translateY(24px); opacity: 0; }
+  0% { transform: translateY(12px); opacity: 0; }
   100% { transform: translateY(0); opacity: 1; }
 }
 .animate-springZoom {
-  animation: springZoom 1.1s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+  animation: springZoom 0.35s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
 }
 .animate-stagger-2 {
   opacity: 0;
-  animation: staggerFadeUp 0.8s cubic-bezier(0.16, 1, 0.3, 1) 0.22s forwards;
+  animation: staggerFadeUp 0.28s cubic-bezier(0.16, 1, 0.3, 1) 0.06s forwards;
 }
 </style>

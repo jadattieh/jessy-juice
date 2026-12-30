@@ -4,6 +4,12 @@ import { MENU_DATA, REVIEWS_DATA, BUSINESS_HOURS, AVAILABLE_REVIEW_TAGS } from '
 import IntroLoader from './components/IntroLoader.vue';
 import Chatbot from './components/Chatbot.vue';
 import ScrollScrubber from './components/ScrollScrubber.vue';
+import DraggableNav from './components/DraggableNav.vue';
+import StaggerText from './components/StaggerText.vue';
+import HoldToConfirmButton from './components/HoldToConfirmButton.vue';
+import SelectionStackTray from './components/SelectionStackTray.vue';
+import { useScrollDayNight } from './composables/useScrollDayNight';
+import { useThemeTransition } from './composables/useThemeTransition';
 import { 
   fetchStoreBanners, 
   fetchStoreAnnouncements, 
@@ -31,6 +37,102 @@ const isMobileMenuOpen = ref(false);
 const isCartOpen = ref(false);
 const toastList = ref([]);
 let nextToastId = 0;
+
+// Scroll-linked motion & Radial View-Transition Theme Switch
+const { scrollProgress } = useScrollDayNight();
+const { isDark, toggleTheme } = useThemeTransition();
+
+const navTabs = [
+  { id: 'home', label: 'Home' },
+  { id: 'menu', label: 'Menu' },
+  { id: 'favorites', label: 'Favorites' },
+  { id: 'reviews', label: 'Reviews' },
+  { id: 'info', label: 'Infos' },
+];
+
+// Smooth category skeleton reveal helper
+const isCategoryRevealing = ref(false);
+let categoryRevealTimer = null;
+
+// Selection stacking state (draggable fanned tray -> batch add to plate)
+const stackedItems = ref([]);
+const justToggledFavId = ref(null);
+const isSearchFocused = ref(false);
+
+function isItemStacked(id) {
+  return stackedItems.value.some(s => String(s.id) === String(id));
+}
+
+function toggleStackItem(item) {
+  if (!item || item.quantity === 0) return;
+  const idx = stackedItems.value.findIndex(s => String(s.id) === String(item.id));
+  if (idx !== -1) {
+    stackedItems.value.splice(idx, 1);
+  } else {
+    const startPrice = Number(getStartingPrice(item));
+    stackedItems.value.push({
+      ...item,
+      basePrice: Number.isFinite(startPrice) && startPrice > 0 ? startPrice : Number(item.price || 0),
+    });
+    triggerToast(`Stacked "${item.name}" — drag stack to add all!`, 'info');
+  }
+}
+
+function clearStack() {
+  stackedItems.value = [];
+}
+
+function commitStackToCart() {
+  if (stackedItems.value.length === 0) return;
+  let added = 0;
+  stackedItems.value.forEach(item => {
+    const defaultSize = (item.sizes && item.sizes.length > 0) ? item.sizes[0] : null;
+    const sizeName = defaultSize ? defaultSize.name : '';
+    const unitPrice = defaultSize ? Number(defaultSize.price) : Number(item.basePrice ?? item.price ?? 0);
+    const displayName = sizeName ? `${item.name} (${sizeName})` : item.name;
+    const cartKey = `${item.id}-${sizeName}--`;
+    const existingIdx = cart.value.findIndex(c => c.cartKey === cartKey);
+    if (existingIdx > -1) {
+      cart.value[existingIdx].qty += 1;
+    } else {
+      cart.value.push({
+        cartKey,
+        id: item.id,
+        name: displayName,
+        size: sizeName,
+        basePrice: unitPrice,
+        finalPrice: unitPrice,
+        image: item.image,
+        extras: [],
+        notes: '',
+        qty: 1,
+      });
+    }
+    added += 1;
+  });
+  stackedItems.value = [];
+  triggerToast(`Added ${added} stacked treat${added > 1 ? 's' : ''} to your plate!`, 'success');
+  awardPoints('add_plate');
+}
+
+function selectCategorySmooth(cat) {
+  if (activeCategory.value === cat) return;
+  activeCategory.value = cat;
+  isCategoryRevealing.value = true;
+  if (categoryRevealTimer) clearTimeout(categoryRevealTimer);
+  categoryRevealTimer = setTimeout(() => {
+    isCategoryRevealing.value = false;
+  }, 240);
+}
+
+// Live typing validation feedback
+const isCheckoutEmailValid = computed(() =>
+  /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(checkoutEmail.value.trim())
+);
+const isCheckoutPhoneValid = computed(() => {
+  const digits = checkoutPhone.value.replace(/\D/g, '');
+  return digits.length >= 7;
+});
 
 // Stock alerts and interactive overlays
 const stockPopup = ref({
@@ -65,6 +167,10 @@ const favorites = ref([]);
 
 function toggleFavorite(item) {
   const idx = favorites.value.findIndex(f => f.id === item.id);
+  justToggledFavId.value = item.id;
+  setTimeout(() => {
+    if (justToggledFavId.value === item.id) justToggledFavId.value = null;
+  }, 360);
   if (idx !== -1) {
     favorites.value.splice(idx, 1);
     triggerToast(`Removed "${item.name}" from your Favorites. 💔`, "info");
@@ -1539,12 +1645,14 @@ onMounted(() => {
 
   checkIsMobilePhoneScreen();
   window.addEventListener('resize', checkIsMobilePhoneScreen);
-  slideTimer = setInterval(nextSlide, 3000); // 3 seconds per slide for better reading
+  slideTimer = setInterval(nextSlide, 1000); // Smooth 1-second motion rotation
   if (enableOsimartSync.value) {
-    fetchStoreDetailsFromBackend(); // Load store details/name from Osimart API on startup
-    fetchBannersFromBackend(); // Load live banners from Osimart API on startup
-    fetchAnnouncementsFromBackend(); // Load live announcements from Osimart API on startup
-    fetchOsimartProductsFromBackend(); // Load live products from Osimart API on startup
+    setTimeout(() => {
+      fetchStoreDetailsFromBackend(); // Load store details/name from Osimart API
+      fetchBannersFromBackend(); // Load live banners from Osimart API
+      fetchAnnouncementsFromBackend(); // Load live announcements from Osimart API
+      fetchOsimartProductsFromBackend(); // Load live products from Osimart API
+    }, 350);
     // Do not auto-load pre-existing backend cart to ensure a completely empty 0$ cart on fresh load / refresh
     // fetchOsimartCartFromBackend();
   }
@@ -3160,22 +3268,21 @@ function clearCatalogFilters() {
     <div class="min-h-screen flex flex-col justify-between select-none">
       
       <!-- TOP ANNOUNCEMENT BAR -->
-      <div class="bg-secondary text-primary py-2.5 px-4 text-center text-xs font-heading font-extrabold tracking-wider flex items-center justify-center gap-2 overflow-hidden animate-stagger-1 border-b border-amber-300 shadow-xs">
-        <span class="inline-block w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse"></span>
+      <div class="bg-secondary text-primary py-2 px-4 text-center type-meta font-heading font-extrabold tracking-wider flex items-center justify-center gap-2 overflow-hidden animate-stagger-1 border-b border-amber-300 shadow-xs">
         <span v-if="announcements && announcements.length > 0">{{ announcements[0].text }}</span>
         <span v-else>ICE-COLD AIR CONDITIONED ESCAPE IN THE HEART OF BATROUN!</span>
         <span class="hidden md:inline">❄️</span>
       </div>
 
       <!-- MAIN HEADER -->
-      <header class="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-stone-200/60 px-4 py-3 md:py-4 transition-all duration-300 animate-stagger-2">
-        <div class="max-w-7xl mx-auto flex items-center justify-between">
+      <header class="sticky top-0 z-40 bg-white/95 dark:bg-[#1a1023]/95 backdrop-blur-md border-b border-stone-200/60 dark:border-white/10 px-4 py-3 transition-colors duration-300 animate-stagger-2">
+        <div class="max-w-7xl mx-auto grid grid-cols-12 items-center gap-3">
           
           <!-- Logo & Boutique details -->
-          <div class="flex items-center gap-3">
+          <div class="col-span-6 md:col-span-3 flex items-center gap-3">
             <div 
               @click="switchTab('home')"
-              class="w-11 h-11 md:w-13 md:h-13 rounded-full bg-secondary flex items-center justify-center shadow-md border-2 border-amber-300 shrink-0 cursor-pointer hover:scale-105 active:scale-95 transition-transform"
+              class="btn-tactile w-11 h-11 md:w-12 md:h-12 rounded-full bg-secondary flex items-center justify-center shadow-md border-2 border-amber-300 shrink-0 cursor-pointer"
             >
               <svg viewBox="5 15 300 175" class="w-[85%] h-[85%]" xmlns="http://www.w3.org/2000/svg">
                 <path d="M 23 25 H 77 V 43 H 59 V 115 C 59 145, 12 145, 10 120 H 28 C 28 132, 41 132, 41 115 V 43 H 23 Z" fill="#863d96" />
@@ -3185,62 +3292,44 @@ function clearCatalogFilters() {
               </svg>
             </div>
             <div>
-              <div class="flex items-center gap-1.5">
-                <h1 @click="switchTab('home')" class="font-heading font-black text-primary text-base md:text-lg tracking-tight cursor-pointer">
+              <div class="flex items-center gap-2">
+                <h1 @click="switchTab('home')" class="font-heading font-black text-primary dark:text-[#fee33c] type-body tracking-tight cursor-pointer whitespace-nowrap">
                   Jessy Juice
                 </h1>
-                <span class="text-[9px] bg-emerald-50 text-emerald-700 font-heading font-black px-2 py-0.5 rounded-md uppercase tracking-wider hidden sm:inline">
-                  OPEN
-                </span>
               </div>
             </div>
           </div>
 
-          <!-- Navigation Links (Desktop) -->
-          <nav class="hidden md:flex items-center gap-1.5 bg-stone-100 rounded-full p-1 border border-stone-200">
-            <button 
-              @click="switchTab('home')" 
-              :class="[activeTab === 'home' ? 'bg-secondary text-primary shadow-xs font-extrabold' : 'text-stone-600 hover:text-primary font-bold']"
-              class="px-5 py-2 rounded-full text-xs font-heading tracking-tight transition-all duration-200 cursor-pointer"
-            >
-              Home
-            </button>
-            <button 
-              @click="switchTab('menu')" 
-              :class="[activeTab === 'menu' ? 'bg-secondary text-primary shadow-xs font-extrabold' : 'text-stone-600 hover:text-primary font-bold']"
-              class="px-5 py-2 rounded-full text-xs font-heading tracking-tight transition-all duration-200 cursor-pointer"
-            >
-              Menu
-            </button>
-            <button 
-              @click="switchTab('favorites')" 
-              :class="[activeTab === 'favorites' ? 'bg-secondary text-primary shadow-xs font-extrabold' : 'text-stone-600 hover:text-primary font-bold']"
-              class="px-5 py-2 rounded-full text-xs font-heading tracking-tight transition-all duration-200 cursor-pointer"
-            >
-              Favorites
-            </button>
-            <button 
-              @click="switchTab('reviews')" 
-              :class="[activeTab === 'reviews' ? 'bg-secondary text-primary shadow-xs font-extrabold' : 'text-stone-600 hover:text-primary font-bold']"
-              class="px-5 py-2 rounded-full text-xs font-heading tracking-tight transition-all duration-200 cursor-pointer"
-            >
-              Reviews
-            </button>
-            <button 
-              @click="switchTab('info')" 
-              :class="[activeTab === 'info' ? 'bg-secondary text-primary shadow-xs font-extrabold' : 'text-stone-600 hover:text-primary font-bold']"
-              class="px-5 py-2 rounded-full text-xs font-heading tracking-tight transition-all duration-200 cursor-pointer"
-            >
-              Infos
-            </button>
+          <!-- Navigation Links (Desktop — Hold & Drag or Click to Flow) -->
+          <nav class="hidden md:flex md:col-span-6 justify-center">
+            <DraggableNav
+              :tabs="navTabs"
+              :active-tab="activeTab"
+              @select="switchTab"
+            />
           </nav>
 
-          <!-- Right Controls (Cart, Search, Sign In, Mobile drawer) -->
-          <div class="flex items-center gap-1.5">
+          <!-- Right Controls (Theme Switch, Cart, Search, Sign In, Mobile drawer) -->
+          <div class="col-span-6 md:col-span-3 flex items-center justify-end gap-1.5">
+            <!-- Theme Switch Button (Dark mode flows radially from here) -->
+            <button
+              type="button"
+              @click="toggleTheme($event)"
+              class="btn-tactile w-9 h-9 md:w-10 md:h-10 rounded-full bg-stone-100 dark:bg-white/10 hover:bg-[#fee33c] dark:hover:bg-[#fee33c] text-[#863d96] dark:text-[#fee33c] dark:hover:text-[#291830] border border-stone-200/70 dark:border-white/15 flex items-center justify-center shadow-xs cursor-pointer"
+              :title="isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'"
+              :aria-label="isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'"
+            >
+              <transition name="theme-icon-swap" mode="out-in">
+                <span :key="isDark ? 'sun' : 'moon'" class="material-symbols-outlined text-[18px]">
+                  {{ isDark ? 'light_mode' : 'dark_mode' }}
+                </span>
+              </transition>
+            </button>
+
             <!-- Search Trigger Button -->
             <button 
               @click="triggerQuickSearch" 
-              class="hidden md:flex w-9 h-9 md:w-10 md:h-10 rounded-full bg-stone-100 hover:bg-[#fee33c] text-[#863d96] border border-stone-200/60 hover:border-[#eed012] items-center justify-center shadow-xs transition-all duration-300 group cursor-pointer" 
+              class="btn-tactile hidden md:flex w-9 h-9 md:w-10 md:h-10 rounded-full bg-stone-100 dark:bg-white/10 hover:bg-[#fee33c] text-[#863d96] dark:text-[#fee33c] dark:hover:text-[#291830] border border-stone-200/60 dark:border-white/15 items-center justify-center shadow-xs group cursor-pointer" 
               title="Search Menu"
             >
               <span class="material-symbols-outlined text-lg font-bold group-hover:scale-110 transition-transform">search</span>
@@ -3249,10 +3338,10 @@ function clearCatalogFilters() {
             <!-- Floating Plate Button -->
             <button 
               @click="isCartOpen = true" 
-              class="relative flex items-center gap-1.5 bg-secondary text-primary border border-primary/10 hover:bg-[#863d96] hover:text-white py-2.5 px-3 rounded-full font-heading font-extrabold text-xs shadow-md transition-all duration-300 group cursor-pointer"
+              class="btn-tactile relative flex items-center gap-1.5 bg-secondary text-primary border border-primary/10 hover:bg-[#863d96] hover:text-white py-2 px-3 rounded-full font-heading font-extrabold type-meta shadow-md group cursor-pointer"
             >
-              <span class="material-symbols-outlined text-sm md:text-lg">shopping_bag</span>
-              <span class="bg-[#863d96] text-white text-[10px] w-5 h-5 rounded-full flex items-center justify-center font-extrabold group-hover:bg-[#fee33c] group-hover:text-[#863d96] transition-colors relative">
+              <span class="material-symbols-outlined text-[18px]">shopping_bag</span>
+              <span class="bg-[#863d96] text-white type-meta w-5 h-5 rounded-full flex items-center justify-center font-extrabold group-hover:bg-[#fee33c] group-hover:text-[#863d96] transition-colors relative tabular-nums">
                 {{ cartCount }}
               </span>
             </button>
@@ -3438,118 +3527,116 @@ function clearCatalogFilters() {
         <!-- ================= HOME TAB VIEW ================= -->
         <div v-if="activeTab === 'home'">
           
-          <!-- HERO ROTATING TRANSITION BANNER -->
-          <section class="relative min-h-[75vh] md:min-h-[85vh] flex items-center justify-center px-4 text-center border-b border-stone-200/50 select-none overflow-hidden animate-stagger-3 py-16 bg-[#291830]">
+          <!-- HERO — FULL-BLEED 1-SECOND MOTION SLIDESHOW (NO PURPLE WASH, NO 3D WEBGL) -->
+          <section class="relative min-h-[78vh] md:min-h-[84vh] flex items-center justify-center px-4 md:px-6 border-b border-stone-200/50 dark:border-white/10 select-none overflow-hidden py-14 md:py-20 bg-stone-950">
             
-            <!-- Slides slideshow with automatic background rotates -->
-            <div class="absolute inset-0 w-full h-full overflow-hidden pointer-events-none">
-              <div 
-                v-for="(slide, idx) in displaySlides"
-                :key="idx"
-                v-show="currentSlide === idx"
-                class="absolute inset-0 w-full h-full object-cover transition-opacity duration-[500ms] animate-kenBurns bg-cover bg-center bg-no-repeat"
-                :style="{ backgroundImage: `url(${slide.image})` }"
-              ></div>
-              <div class="absolute inset-0 bg-[#291830]/65 mix-blend-multiply"></div>
+            <!-- Slides background changing smoothly every 1 second with GPU motion -->
+            <div class="absolute inset-0 w-full h-full overflow-hidden pointer-events-none hero-parallax-layer">
+              <transition name="hero-slide">
+                <div 
+                  :key="currentSlide"
+                  class="absolute inset-0 w-full h-full bg-cover bg-center bg-no-repeat"
+                  :style="{ backgroundImage: `url(${displaySlides[currentSlide]?.image})` }"
+                ></div>
+              </transition>
             </div>
 
-            <div class="max-w-4xl mx-auto relative z-10 flex flex-col items-center">
-              <!-- Header Tag -->
-              <div class="flex items-center gap-1.5 px-3 py-1 bg-[#fee33c]/20 backdrop-blur-md rounded-full text-[#fee33c] font-heading font-extrabold text-[10px] tracking-widest uppercase mb-4 animate-stagger-4 border border-[#fee33c]/30">
-                <span class="w-1.5 h-1.5 rounded-full bg-[#fee33c] animate-pulse"></span>
-                Lebanon's Premium Sweet Coastal Escape
-              </div>
+            <!-- Neutral charcoal scrim for crisp readability (no purple tint) -->
+            <div class="absolute inset-0 hero-night-veil pointer-events-none"></div>
+            <div class="absolute inset-0 hero-day-glow pointer-events-none"></div>
 
-              <!-- Main Heading -->
-              <h2 class="font-heading font-extrabold text-xl sm:text-3xl md:text-5xl lg:text-6xl tracking-tight leading-tight text-white whitespace-nowrap drop-shadow-md animate-stagger-5">
-                <span v-html="displaySlides[currentSlide]?.title || 'Premium Sweet Selection'"></span>
-              </h2>
+            <!-- 12-Column Centered Hero Grid: One Big Line, One Button -->
+            <div class="max-w-7xl mx-auto w-full relative z-10 grid grid-cols-12 items-center">
+              <div class="col-span-12 flex flex-col items-center text-center">
+                <h2 class="font-heading font-black type-display text-white drop-shadow-[0_4px_20px_rgba(0,0,0,0.45)] max-w-4xl">
+                  <StaggerText
+                    :text="displaySlides[currentSlide]?.title || 'Premium Sweet Selection'"
+                    :delay-ms="22"
+                    class="justify-center"
+                  />
+                </h2>
 
-              <p class="mt-4 text-xs md:text-sm text-stone-200/90 max-w-xl font-sans font-medium mb-8 leading-relaxed">
-                {{ displaySlides[currentSlide]?.description }}
-              </p>
-
-              <!-- CTA buttons -->
-              <div class="flex flex-wrap items-center justify-center gap-3.5">
-                <button 
-                  @click="switchTab('menu')" 
-                  class="px-7 py-3.5 bg-secondary text-primary font-heading font-extrabold text-xs rounded-full shadow-md hover:bg-white hover:text-primary transition-all flex items-center gap-1.5 border border-amber-300 cursor-pointer"
-                >
-                  <span class="material-symbols-outlined text-sm">restaurant_menu</span>
-                  {{ displaySlides[currentSlide]?.ctaText || 'Explore Specialties' }}
-                </button>
-                <button 
-                  @click="switchTab('reviews')" 
-                  class="px-7 py-3.5 bg-white/10 hover:bg-white/20 text-white font-heading font-bold text-xs rounded-full border border-white/25 backdrop-blur-xs transition-all flex items-center gap-1.5 cursor-pointer"
-                >
-                  <span class="material-symbols-outlined text-sm">rate_review</span>
-                  Guest Reviews
-                </button>
+                <div class="mt-8">
+                  <button 
+                    @click="switchTab('menu')" 
+                    class="btn-tactile px-8 py-3.5 bg-secondary text-stone-900 font-heading font-extrabold type-body rounded-full shadow-lg hover:bg-white hover:text-stone-900 inline-flex items-center gap-2 border border-amber-300 cursor-pointer group"
+                  >
+                    <span class="material-symbols-outlined text-[18px] transition-transform group-hover:rotate-6">restaurant_menu</span>
+                    <span>{{ displaySlides[currentSlide]?.ctaText || 'Explore Menu' }}</span>
+                  </button>
+                </div>
               </div>
             </div>
 
-            <!-- Page indicator indicators -->
-            <div class="absolute bottom-6 left-1/2 transform -translate-x-1/2 flex gap-1.5 z-10">
-              <span 
+            <!-- Slide indicator dots -->
+            <div class="absolute bottom-6 left-1/2 transform -translate-x-1/2 flex gap-2 z-10">
+              <button
+                type="button"
                 v-for="i in displaySlides.length" 
                 :key="i"
-                class="w-2.5 h-2.5 rounded-full transition-all duration-300"
-                :class="[currentSlide === (i-1) ? 'bg-[#fee33c] w-6 shadow-xs' : 'bg-white/40']"
-              ></span>
+                @click="currentSlide = i - 1"
+                :aria-label="`Show slide ${i}`"
+                class="h-2 rounded-full transition-all duration-300 cursor-pointer"
+                :class="[currentSlide === (i-1) ? 'bg-[#fee33c] w-7 shadow-xs' : 'bg-white/50 w-2 hover:bg-white/80']"
+              ></button>
             </div>
 
           </section>
 
-          <!-- FEATURED DESSERT SHOWCASE SECTION -->
-          <section class="max-w-7xl mx-auto px-4 py-12 md:py-16">
-            <div class="flex flex-col md:flex-row items-start md:items-end justify-between mb-8 pb-4 border-b border-stone-200/65">
-              <div>
-                <span class="text-[10px] text-[#863d96] bg-[#863d96]/10 font-heading font-extrabold px-3 py-1 rounded-full uppercase tracking-widest">
+          <!-- FEATURED DESSERT SHOWCASE SECTION (12-COLUMN GRID + DARK MODE + 3-TIER TYPE) -->
+          <section class="max-w-7xl mx-auto px-4 md:px-6 py-12 md:py-16">
+            <div class="grid grid-cols-12 items-end gap-4 mb-8 pb-4 border-b border-stone-200/70 dark:border-white/10">
+              <div class="col-span-12 md:col-span-8">
+                <span class="type-meta text-[#863d96] dark:text-[#fee33c] font-heading font-extrabold uppercase tracking-widest">
                   Featured Specialties
                 </span>
-                <h3 class="font-heading font-black text-[#291830] text-xl md:text-2xl tracking-tight mt-2.5">
-                  The Signature Selection 🍫
+                <h3 class="font-heading font-black text-[#291830] dark:text-white type-display mt-1" style="font-size: clamp(1.5rem, 2.5vw, 2.1rem);">
+                  The Signature Selection
                 </h3>
               </div>
-              <button 
-                @click="switchTab('menu')" 
-                class="mt-2 md:mt-0 text-xs font-heading font-extrabold text-[#863d96] hover:text-[#fee33c] flex items-center gap-0.5 group cursor-pointer"
-              >
-                View Full Specialty Menu 
-                <span class="material-symbols-outlined text-xs group-hover:translate-x-1 transition-transform">arrow_forward</span>
-              </button>
+              <div class="col-span-12 md:col-span-4 md:text-right">
+                <button 
+                  @click="switchTab('menu')" 
+                  class="btn-tactile type-meta font-heading font-extrabold text-[#863d96] dark:text-[#fee33c] hover:underline inline-flex items-center gap-1 group cursor-pointer"
+                >
+                  View Full Specialty Menu 
+                  <span class="material-symbols-outlined text-[15px] group-hover:translate-x-1 transition-transform">arrow_forward</span>
+                </button>
+              </div>
             </div>
 
-            <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 md:gap-6">
-              <!-- We filter the first 3 menu details that are marked popular/chef choice -->
+            <div class="grid grid-cols-12 gap-4 lg:gap-6">
               <div 
                 v-for="item in unifiedMenuItems.filter(m => m.isPopular).slice(0, 3)" 
                 :key="item.id"
-                class="bg-white rounded-2xl md:rounded-3xl overflow-hidden border border-stone-200/60 shadow-xs hover:shadow-md transition-all duration-300 flex flex-col justify-between p-4 sm:p-5 md:p-0"
+                class="col-span-12 sm:col-span-6 md:col-span-4 card-lift bg-white dark:bg-[#1f1428] rounded-2xl overflow-hidden border border-stone-200/70 dark:border-white/10 shadow-xs flex flex-col justify-between"
               >
                 <!-- Thumbnail -->
-                <div class="relative h-[420px] sm:h-56 w-full overflow-hidden bg-stone-100 rounded-xl md:rounded-none shrink-0" :class="{'opacity-60': item.quantity === 0}">
+                <div class="relative h-56 w-full overflow-hidden bg-stone-100 dark:bg-stone-800 shrink-0" :class="{'opacity-60': item.quantity === 0}">
                   <div 
                     v-if="item.quantity === 0"
-                    class="absolute top-1.5 left-1.5 bg-rose-600 text-white text-[8px] md:text-[9px] font-heading font-extrabold tracking-wider px-2 py-0.5 rounded-full uppercase z-10 animate-pulse"
+                    class="absolute top-2.5 left-2.5 bg-rose-600 text-white type-meta font-heading font-extrabold px-2.5 py-0.5 rounded-md uppercase z-10"
                   >
-                    Out of stock ❌
+                    Out of stock
                   </div>
                   <div 
                     v-else-if="item.badge" 
-                    class="absolute top-1.5 left-1.5 bg-[#863d96] text-[#fee33c] text-[8px] md:text-[9px] font-heading font-extrabold tracking-wider px-2 py-0.5 rounded-full uppercase z-10"
+                    class="absolute top-2.5 left-2.5 bg-[#863d96] text-[#fee33c] type-meta font-heading font-extrabold px-2.5 py-0.5 rounded-md uppercase z-10"
                   >
                     {{ item.badge }}
                   </div>
                   <!-- Favorite Toggle Heart Button -->
                   <button 
                     @click.stop="toggleFavorite(item)"
-                    class="absolute top-1.5 right-1.5 w-6 h-6 sm:w-7.5 sm:h-7.5 rounded-full bg-white/95 hover:bg-white flex items-center justify-center transition-all duration-200 z-10 cursor-pointer shadow-sm border border-stone-100/50 hover:scale-105"
+                    class="btn-tactile absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-white/95 dark:bg-[#1a1023]/95 flex items-center justify-center z-10 cursor-pointer shadow-sm border border-stone-100 dark:border-white/15"
                     :title="isFavorited(item.id) ? 'Remove from Favorites' : 'Add to Favorites'"
                   >
                     <span 
-                      class="material-symbols-outlined text-[10px] sm:text-[11px] transition-transform duration-200 select-none"
-                      :class="{'filled text-rose-500 scale-105': isFavorited(item.id), 'text-stone-400 hover:text-rose-450': !isFavorited(item.id)}"
+                      class="material-symbols-outlined text-[16px] select-none"
+                      :class="[
+                        isFavorited(item.id) ? 'filled text-rose-500' : 'text-stone-400',
+                        justToggledFavId === item.id ? 'fav-pop' : ''
+                      ]"
                     >
                       favorite
                     </span>
@@ -3564,47 +3651,36 @@ function clearCatalogFilters() {
                 </div>
 
                 <!-- Body -->
-                <div class="p-1 md:p-5 flex-grow flex flex-col justify-between min-w-0 mt-3 md:mt-0">
+                <div class="p-5 flex-grow flex flex-col justify-between min-w-0">
                   <div>
-                    <h4 class="font-heading font-extrabold text-[#291830] text-sm sm:text-base tracking-tight mb-1 md:mb-1 line-clamp-1">
+                    <h4 class="font-heading font-extrabold text-[#291830] dark:text-white type-body tracking-tight mb-1 line-clamp-1">
                       {{ item.name }}
                     </h4>
-                    <p class="text-stone-400 text-xs sm:text-xs font-sans line-clamp-2 leading-relaxed">
+                    <p class="text-stone-500 dark:text-stone-300 type-meta font-sans line-clamp-2">
                       {{ item.description }}
                     </p>
                   </div>
                   
-                  <div class="flex items-center justify-between pt-2.5 md:pt-5 mt-2.5 md:mt-4 border-t border-stone-100/70">
+                  <div class="flex items-center justify-between pt-4 mt-4 border-t border-stone-100 dark:border-white/10">
                     <div>
-                      <span class="text-[8px] sm:text-[10px] text-stone-400 font-bold hidden sm:block uppercase tracking-wider">Prices Starts At</span>
-                      <span class="font-heading font-black text-[#863d96] text-xs sm:text-sm">{{ item.priceLabel }}</span>
-                      <p v-if="item.quantity !== undefined" class="text-[9px] font-sans font-bold leading-tight mt-0.5" :class="item.quantity === 0 ? 'text-rose-500' : 'text-emerald-600'">
-                        {{ item.quantity === 0 ? 'Out of Stock ❌' : `${item.quantity} left` }}
-                      </p>
+                      <span class="type-meta text-stone-400 font-bold block uppercase tracking-wider">Starts At</span>
+                      <span class="font-heading font-black text-[#863d96] dark:text-[#fee33c] type-body tabular-nums">${{ getStartingPrice(item) }}</span>
                     </div>
                     
-                    <div class="flex items-center gap-1.5 sm:gap-1.5">
+                    <div class="flex items-center gap-2">
                       <button 
                         @click="openDetailModal(item)"
-                        class="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg sm:rounded-xl bg-stone-50 hover:bg-stone-100 border border-stone-200/60 text-[10px] sm:text-xs font-heading font-black text-stone-600 transition-colors cursor-pointer"
+                        class="btn-tactile px-3 py-1.5 rounded-xl bg-stone-50 dark:bg-white/10 hover:bg-stone-100 dark:hover:bg-white/15 border border-stone-200/70 dark:border-white/15 type-meta font-heading font-bold text-stone-700 dark:text-stone-100 cursor-pointer"
                       >
                         Details
                       </button>
                       <button 
-                        v-if="item.quantity === 0"
-                        disabled
-                        class="w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-stone-200 text-stone-400 flex items-center justify-center cursor-not-allowed font-bold shrink-0"
-                        title="Out of stock"
-                      >
-                        <span class="material-symbols-outlined text-xs sm:text-sm font-black">close</span>
-                      </button>
-                      <button 
-                        v-else
+                        v-if="item.quantity !== 0"
                         @click="openCustomizer(item)"
-                        class="w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-[#fee33c] hover:bg-[#863d96] text-[#863d96] hover:text-white flex items-center justify-center shadow-xs transition-colors cursor-pointer font-bold shrink-0"
+                        class="btn-tactile w-9 h-9 rounded-xl bg-[#fee33c] hover:bg-[#863d96] text-[#863d96] hover:text-white flex items-center justify-center shadow-xs cursor-pointer font-bold shrink-0"
                         title="Add Custom Platter"
                       >
-                        <span class="material-symbols-outlined text-xs sm:text-sm font-black">add</span>
+                        <span class="material-symbols-outlined text-[18px] font-black">add</span>
                       </button>
                     </div>
                   </div>
@@ -3614,43 +3690,39 @@ function clearCatalogFilters() {
           </section>
 
           <!-- PORTRAIT VIDEO SCROLL SCRUBBER -->
-          <ScrollScrubber v-if="isMobilePhoneScreen" @toast="onScrollScrubberToast" videoSrc="/assets/default_video.mp4" />
-          <ScrollScrubber v-else @toast="onScrollScrubberToast" videoSrc="/assets/default_video.mp4" />
+          <ScrollScrubber @toast="onScrollScrubberToast" videoSrc="/assets/default_video.mp4" />
 
-          <!-- ABOUT OUR ICE COLD ESTABLISHMENT -->
-          <section class="bg-[#fee33c]/15 py-16 border-t border-b border-[#fee33c]/30">
-            <div class="max-w-7xl mx-auto px-4 grid grid-cols-1 md:grid-cols-2 gap-10 items-center">
-              <div>
-                <span class="text-[10px] text-[#863d96] bg-[#863d96]/15 font-heading font-extrabold px-3 py-1 rounded-full uppercase tracking-widest inline-block">
+          <!-- ABOUT OUR ICE COLD ESTABLISHMENT (12-COLUMN GRID + SCROLL DAY TINT) -->
+          <section class="relative bg-[#fee33c]/15 dark:bg-[#1f1428] py-16 border-t border-b border-[#fee33c]/30 dark:border-white/10 overflow-hidden">
+            <div class="absolute inset-0 night-to-day-overlay pointer-events-none opacity-40 dark:opacity-15"></div>
+            <div class="max-w-7xl mx-auto px-4 md:px-6 relative z-10 grid grid-cols-12 gap-8 lg:gap-10 items-center">
+              <div class="col-span-12 md:col-span-6">
+                <span class="type-meta text-[#863d96] dark:text-[#fee33c] font-heading font-extrabold uppercase tracking-widest inline-block">
                   A Coastal Sanctuary
                 </span>
-                <h3 class="font-heading font-black text-[#291830] text-2xl tracking-tight mt-3">
-                  Under the Humid Sun? Cool Down with Us! ❄️
+                <h3 class="font-heading font-black text-[#291830] dark:text-white tracking-tight mt-2" style="font-size: clamp(1.5rem, 2.6vw, 2.1rem);">
+                  Under the Humid Sun? Cool Down with Us
                 </h3>
-                <p class="mt-4 text-xs font-sans text-stone-500 leading-relaxed">
-                  Established in 1991, Jessy Juice has proudly served the beautiful coastal community of Batroun. Known for our deep-freeze structural cooling air conditioning, we provide a chilly, sweet haven where you can enjoy hot molten sweets and double layer waffles without breaking a sweat!
+                <p class="mt-4 type-body font-sans text-stone-600 dark:text-stone-300 leading-relaxed">
+                  Established in 1991, Jessy Juice has proudly served the beautiful coastal community of Batroun. Known for our deep-freeze air conditioning, we provide a chilly, sweet haven where you can enjoy hot molten sweets and double layer waffles without breaking a sweat.
                 </p>
-                <p class="mt-3 text-xs font-sans text-stone-500 leading-relaxed">
-                  Only the highest grade local avocados, Lebanese clotted cream, golden mountain honey, and fine Belgian chocolate toppings are selected day in and day out. Stop by and share your sweet review!
-                </p>
-                <div class="pt-6 font-heading font-extrabold text-[#863d96] tracking-tight flex items-center gap-3">
-                  <div class="flex items-center gap-1.5">
-                    <span class="material-symbols-outlined">ac_unit</span>
-                    <span class="text-[11px] uppercase">Supercooled 18°C AC Escape</span>
+                <div class="pt-6 font-heading font-extrabold text-[#863d96] dark:text-[#fee33c] flex flex-wrap items-center gap-5">
+                  <div class="flex items-center gap-1.5 type-meta uppercase">
+                    <span class="material-symbols-outlined text-[18px]">ac_unit</span>
+                    <span>18°C AC Escape</span>
                   </div>
-                  <div class="flex items-center gap-1.5">
-                    <span class="material-symbols-outlined">verified_user</span>
-                    <span class="text-[11px] uppercase">Since 1991 Quality</span>
+                  <div class="flex items-center gap-1.5 type-meta uppercase">
+                    <span class="material-symbols-outlined text-[18px]">verified_user</span>
+                    <span>Since 1991</span>
                   </div>
                 </div>
               </div>
-              <div class="relative h-72 md:h-96 rounded-3xl overflow-hidden border border-[#fee33c]/40 shadow-md">
+              <div class="col-span-12 md:col-span-6 relative h-72 md:h-96 rounded-3xl overflow-hidden border border-[#fee33c]/40 dark:border-white/15 shadow-md">
                 <img 
                   src="https://lh3.googleusercontent.com/aida-public/AB6AXuAO-WWGCgKXhuO0lEHqdlfbkrv13rsCW1UZaXXmsx1NK4nILEW441_N50dBuFnGK92uakmFE5X_RYfU0nga-pU-q572ZycBYDUVaH9ww6Bw-MQjCgZ4FvnY_EW61Rm21QaUvP22-JAhM0-bag4Re7FgrGxqWMprM3kqbdgUo1kYA7IhPW44kuZnNsFMcz_9V3fKSPw-W2lan3oOx0kpHaODx0b_6vXoYewFQlvZ5QzfVN3BXEmMdMpOYk02SXYG2aLsXrhRgdezfg" 
                   alt="Batroun Dessert Location" 
                   class="w-full h-full object-cover"
                 />
-                <div class="absolute inset-0 bg-[#863d96]/10 mix-blend-multiply"></div>
               </div>
             </div>
           </section>
@@ -3661,295 +3733,376 @@ function clearCatalogFilters() {
         </div>
 
         <!-- ================= SPECIALTIES MENU TAB VIEW ================= -->
-        <div v-else-if="activeTab === 'menu'" class="max-w-7xl mx-auto px-4 py-12 animate-fadeIn">
+        <div v-else-if="activeTab === 'menu'" class="max-w-7xl mx-auto px-4 md:px-6 py-12 animate-fadeIn">
           
           <!-- Menu Headers -->
-          <div class="text-center max-w-xl mx-auto mb-10">
-            <span class="text-[10px] text-[#863d96] bg-[#863d96]/10 font-heading font-extrabold px-3 py-1 rounded-full uppercase tracking-wider">
+          <div class="text-center max-w-2xl mx-auto mb-10">
+            <span class="type-meta text-[#863d96] dark:text-[#fee33c] font-heading font-extrabold uppercase tracking-wider">
               Jessy Juice Menu Specialties
             </span>
-            <h3 class="font-heading font-black text-[#291830] text-2xl tracking-tight mt-3">
-              Crafted To satisfy the Sweetest Tooth
+            <h3 class="font-heading font-black text-[#291830] dark:text-white tracking-tight mt-2" style="font-size: clamp(1.6rem, 2.8vw, 2.3rem);">
+              Crafted To Satisfy the Sweetest Tooth
             </h3>
-            <p class="text-xs font-sans text-stone-400 mt-2">
-              Browse our authentic hand-picked catalog. Add crepes, waffles, and local fresh drinks to your Plate planner to customized.
+            <p class="type-body font-sans text-stone-500 dark:text-stone-300 mt-2">
+              Tap the stack icon on any cards to group and drag them together onto your plate.
             </p>
           </div>
 
-          <!-- Filter & Search Panel -->
-          <div class="bg-white rounded-3xl p-5 border border-stone-200/50 shadow-xs space-y-4 mb-10">
-            <div class="flex flex-col md:flex-row items-center justify-between gap-4">
+          <!-- Filter & Search Panel (Live typing feedback) -->
+          <div class="bg-white dark:bg-[#1f1428] rounded-3xl p-5 border border-stone-200/70 dark:border-white/10 shadow-xs space-y-4 mb-10">
+            <div class="grid grid-cols-12 items-center gap-3">
               
-              <!-- Search box -->
-              <div class="relative max-w-md w-full">
-                <span class="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-stone-400 leading-none text-xl">search</span>
+              <!-- Search box with live feedback bar -->
+              <div class="col-span-12 md:col-span-7 relative">
+                <span
+                  class="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 leading-none text-[20px] transition-colors"
+                  :class="isSearchFocused || searchQuery ? 'text-[#863d96] dark:text-[#fee33c]' : 'text-stone-400'"
+                >search</span>
                 <input 
                   id="menu-search-input"
                   v-model="searchQuery"
+                  @focus="isSearchFocused = true"
+                  @blur="isSearchFocused = false"
                   type="text" 
                   placeholder="Search Crepes, Milkshakes, Cocktails..." 
-                  class="w-full bg-stone-50 pl-11 pr-4 py-2.5 rounded-2xl text-xs font-sans placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-[#fee33c] focus:border-[#fee33c]/60 transition-all border border-stone-200" 
+                  class="w-full bg-stone-50 dark:bg-[#2a1c36] text-[#291830] dark:text-white pl-11 pr-24 py-2.5 rounded-2xl type-body font-sans placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-[#fee33c] border border-stone-200 dark:border-white/15 transition-all" 
                 />
+                <!-- Live count feedback inside input -->
+                <span
+                  v-if="searchQuery"
+                  class="absolute right-10 top-1/2 -translate-y-1/2 type-meta font-heading font-extrabold tabular-nums transition-all"
+                  :class="filteredSpecialties.length > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'"
+                >
+                  {{ filteredSpecialties.length }}
+                </span>
+                <button
+                  v-if="searchQuery"
+                  type="button"
+                  @click="searchQuery = ''"
+                  class="btn-tactile absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-stone-200 dark:bg-white/15 text-stone-600 dark:text-white flex items-center justify-center cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  <span class="material-symbols-outlined text-[14px]">close</span>
+                </button>
+                <!-- Animated live feedback underline -->
+                <div class="h-0.5 w-full bg-transparent overflow-hidden rounded-full mt-1">
+                  <div
+                    class="h-full live-input-bar rounded-full"
+                    :class="filteredSpecialties.length > 0 ? 'bg-[#863d96] dark:bg-[#fee33c]' : 'bg-rose-500'"
+                    :style="{ transform: `scaleX(${searchQuery ? Math.min(1, Math.max(0.18, searchQuery.length / 10)) : (isSearchFocused ? 0.12 : 0)})` }"
+                  ></div>
+                </div>
               </div>
 
-              <!-- Clear Filters -->
-              <button 
-                v-if="searchQuery || activeCategory !== 'all'"
-                @click="clearCatalogFilters"
-                class="text-[10px] bg-red-50 hover:bg-red-100 text-red-600 font-heading font-black px-3.5 py-2 rounded-full flex items-center gap-1 transition-all cursor-pointer"
-              >
-                <span class="material-symbols-outlined text-[12px]">clear_all</span>
-                Reset Search Filters
-              </button>
-
+              <!-- Live Status Text + Reset -->
+              <div class="col-span-12 md:col-span-5 flex items-center justify-between md:justify-end gap-3">
+                <span class="type-meta font-sans text-stone-500 dark:text-stone-300 tabular-nums">
+                  <template v-if="searchQuery">
+                    Showing <strong>{{ filteredSpecialties.length }}</strong> match{{ filteredSpecialties.length === 1 ? '' : 'es' }} for "{{ searchQuery }}"
+                  </template>
+                  <template v-else>
+                    {{ filteredSpecialties.length }} specialties ready
+                  </template>
+                </span>
+                <button 
+                  v-if="searchQuery || activeCategory !== 'all'"
+                  @click="clearCatalogFilters"
+                  class="btn-tactile type-meta bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 text-rose-600 dark:text-rose-300 font-heading font-bold px-3.5 py-1.5 rounded-full inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span class="material-symbols-outlined text-[14px]">clear_all</span>
+                  Reset
+                </button>
+              </div>
             </div>
 
             <!-- Categories Scroll Bar -->
             <div class="flex items-center gap-1.5 overflow-x-auto scrolling-hide pb-1">
-              <button @click="activeCategory = 'all'" :class="getCategoryPillClass('all')">
+              <button @click="selectCategorySmooth('all')" class="btn-tactile" :class="getCategoryPillClass('all')">
                 All Specialties
               </button>
-              <button @click="activeCategory = 'cocktails'" :class="getCategoryPillClass('cocktails')">
+              <button @click="selectCategorySmooth('cocktails')" class="btn-tactile" :class="getCategoryPillClass('cocktails')">
                 🍹 Cocktails
               </button>
-              <button @click="activeCategory = 'light'" :class="getCategoryPillClass('light')">
+              <button @click="selectCategorySmooth('light')" class="btn-tactile" :class="getCategoryPillClass('light')">
                 🌿 Light Section
               </button>
-              <button @click="activeCategory = 'juice'" :class="getCategoryPillClass('juice')">
+              <button @click="selectCategorySmooth('juice')" class="btn-tactile" :class="getCategoryPillClass('juice')">
                 🍊 Fresh Juices
               </button>
-              <button @click="activeCategory = 'icecream'" :class="getCategoryPillClass('icecream')">
+              <button @click="selectCategorySmooth('icecream')" class="btn-tactile" :class="getCategoryPillClass('icecream')">
                 🍦 Shakes & Ice Cream
               </button>
-              <button @click="activeCategory = 'cake'" :class="getCategoryPillClass('cake')">
+              <button @click="selectCategorySmooth('cake')" class="btn-tactile" :class="getCategoryPillClass('cake')">
                 🍇 Plates & Waffles
               </button>
-              <button @click="activeCategory = 'chocolate'" :class="getCategoryPillClass('chocolate')">
+              <button @click="selectCategorySmooth('chocolate')" class="btn-tactile" :class="getCategoryPillClass('chocolate')">
                 🍫 Crêpes & Fondue
               </button>
             </div>
           </div>
 
-          <!-- Loading Skeletons for juice category -->
-          <div v-if="activeCategory === 'juice' && isLoadingJuices" class="mb-6 space-y-4">
-            <div class="flex items-center gap-2 px-3 py-1.5 bg-[#863d96]/10 rounded-xl max-w-[250px] border border-[#863d96]/20 text-[#863d96] text-xs font-heading font-bold animate-pulse">
-              <span class="material-symbols-outlined text-sm font-black animate-spin">autorenew</span>
-              Streaming fresh juices...
-            </div>
-            <div class="grid grid-cols-1 md:grid-cols-4 gap-6 w-full animate-pulse">
-              <div v-for="i in 4" :key="i" class="bg-white rounded-3xl overflow-hidden border border-stone-200/50 p-4 space-y-4">
-                <div class="bg-stone-100 rounded-2xl h-44 w-full animate-pulse"></div>
-                <div class="space-y-2">
-                  <div class="h-4 bg-stone-100 rounded-md w-2/3 animate-pulse"></div>
-                  <div class="h-3 bg-stone-100 rounded-md w-full animate-pulse"></div>
-                </div>
-                <div class="flex justify-between items-center pt-4 border-t border-stone-100">
-                  <div class="h-5 bg-stone-100 rounded-md w-1/3 animate-pulse"></div>
-                  <div class="h-8 bg-stone-100 rounded-md w-1/4 animate-pulse"></div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Empty search view -->
-          <div v-if="filteredSpecialties.length === 0" class="text-center py-16">
-            <span class="material-symbols-outlined text-4xl text-stone-300">sentiment_neutral</span>
-            <h4 class="font-heading font-bold text-stone-400 text-sm mt-3">No delicious treats match your search queries!</h4>
-            <button @click="clearCatalogFilters" class="mt-4 px-4 py-2 bg-[#863d96] text-white text-[11px] font-heading font-extrabold rounded-full shadow-xs cursor-pointer font-bold">
-              View All Specialties
-            </button>
-          </div>
-
-          <!-- Menu Catalog Grouped Sections (Clean Professional Section Header + Products Grid) -->
-          <div v-else-if="!(activeCategory === 'juice' && isLoadingJuices)" class="space-y-10">
-            <div 
-              v-for="section in groupedMenuSections" 
-              :key="section.key" 
-              class="space-y-4"
+          <!-- Smooth Skeleton Loading -> Reveal Transition -->
+          <transition name="skeleton-reveal" mode="out-in">
+            <!-- Loading Skeletons -->
+            <div
+              v-if="isCategoryRevealing || (activeCategory === 'juice' && isLoadingJuices)"
+              key="skeleton"
+              class="grid grid-cols-12 gap-4"
             >
-              <!-- Section Top Header Banner -->
-              <div class="relative bg-white border-t-4 border-[#863d96] p-3.5 sm:p-4 rounded-xl sm:rounded-2xl border-x border-b border-stone-200/80 shadow-2xs flex flex-col md:flex-row items-start md:items-center justify-between gap-3 overflow-hidden">
-                <template v-if="section.meta.bgImage">
-                  <img :src="section.meta.bgImage" class="absolute inset-0 w-full h-full object-cover opacity-30 pointer-events-none" />
-                  <div class="absolute inset-0 bg-gradient-to-r from-white via-white/80 to-white/90 pointer-events-none"></div>
-                </template>
-                
-                <div class="flex items-center gap-3 relative z-10">
-                  <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#863d96] text-white flex items-center justify-center shrink-0 shadow-3xs">
-                    <span class="material-symbols-outlined text-lg sm:text-xl font-black">{{ section.meta.icon }}</span>
-                  </div>
-                  <div>
-                    <div class="flex items-center gap-2">
-                      <h3 class="font-heading font-black text-[#291830] text-lg sm:text-xl md:text-2xl tracking-tight uppercase">
-                        {{ section.meta.title }}
-                      </h3>
-                      <span class="bg-[#863d96]/10 text-[#863d96] text-[10px] font-heading font-extrabold px-2 py-0.5 rounded-full border border-[#863d96]/20">
-                        {{ section.items.length }} Items
-                      </span>
-                    </div>
-                    <p v-if="section.meta.subtitle" class="text-xs font-sans text-stone-500 mt-0.5 font-medium">
-                      {{ section.meta.subtitle }}
-                    </p>
-                  </div>
+              <div
+                v-for="i in 8"
+                :key="'sk-' + i"
+                class="col-span-6 md:col-span-4 lg:col-span-3 bg-white dark:bg-[#1f1428] rounded-2xl overflow-hidden border border-stone-200/60 dark:border-white/10 p-3 space-y-3"
+              >
+                <div class="skeleton-shimmer rounded-xl h-36 w-full"></div>
+                <div class="space-y-2">
+                  <div class="skeleton-shimmer h-4 rounded-md w-2/3"></div>
+                  <div class="skeleton-shimmer h-3 rounded-md w-full"></div>
                 </div>
-
-                <div v-if="section.meta.addons" class="bg-[#863d96]/10 border border-[#863d96]/20 text-[#863d96] text-[10px] font-heading font-bold px-3 py-1.5 rounded-xl shrink-0 flex items-center gap-1.5 relative z-10">
-                  <span class="material-symbols-outlined text-xs">tune</span>
-                  <span>{{ section.meta.addons }}</span>
+                <div class="flex justify-between items-center pt-3 border-t border-stone-100 dark:border-white/10">
+                  <div class="skeleton-shimmer h-5 rounded-md w-1/3"></div>
+                  <div class="skeleton-shimmer h-8 rounded-lg w-8"></div>
                 </div>
               </div>
+            </div>
 
-              <!-- Products Grid -->
-              <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 md:gap-4">
-                <div 
-                  v-for="item in section.items" 
-                  :key="item.id"
-                  class="bg-white rounded-xl md:rounded-2xl overflow-hidden border border-stone-200/60 shadow-xs hover:shadow-md transition-all duration-300 flex flex-col justify-between p-2 sm:p-3 md:p-0"
-                >
-                  <!-- Thumbnail -->
-                  <div class="relative h-28 sm:h-34 md:h-38 w-full bg-stone-50 overflow-hidden rounded-lg md:rounded-none shrink-0" :class="{'opacity-60': item.quantity === 0}">
-                    <div v-if="item.quantity === 0" class="absolute top-1.5 left-1.5 bg-rose-600 text-white text-[8px] font-heading font-black tracking-wider px-1.5 py-0.5 rounded-full uppercase z-10 animate-pulse">
-                      Out of Stock ❌
-                    </div>
-                    <div v-else-if="item.badge" class="absolute top-1.5 left-1.5 bg-[#863d96] text-white text-[8px] font-heading font-black tracking-wider px-1.5 py-0.5 rounded-full uppercase z-10">
-                      {{ item.badge }}
-                    </div>
-                    <button 
-                      @click.stop="toggleFavorite(item)"
-                      class="absolute top-1.5 right-1.5 w-5.5 h-5.5 sm:w-7 sm:h-7 rounded-full bg-white/95 hover:bg-white flex items-center justify-center transition-all duration-200 z-10 cursor-pointer shadow-sm border border-stone-100/50 hover:scale-105"
-                    >
-                      <span 
-                        class="material-symbols-outlined text-[9px] sm:text-[10px] select-none"
-                        :class="{'filled text-rose-500 scale-105': isFavorited(item.id), 'text-stone-400 hover:text-rose-450': !isFavorited(item.id)}"
-                      >
-                        favorite
-                      </span>
-                    </button>
-                    <img 
-                      :src="item.image" 
-                      :alt="item.name" 
-                      class="w-full h-full object-cover transition-transform duration-700 hover:scale-105 cursor-pointer"
-                      @click="openDetailModal(item)"
-                      referrerpolicy="no-referrer"
-                    />
-                  </div>
+            <!-- Empty search view -->
+            <div v-else-if="filteredSpecialties.length === 0" key="empty" class="text-center py-16">
+              <span class="material-symbols-outlined text-4xl text-stone-300 dark:text-stone-600">sentiment_neutral</span>
+              <h4 class="font-heading font-bold text-stone-500 dark:text-stone-300 type-body mt-3">No treats match your search!</h4>
+              <button @click="clearCatalogFilters" class="btn-tactile mt-4 px-5 py-2 bg-[#863d96] text-white type-meta font-heading font-extrabold rounded-full shadow-xs cursor-pointer">
+                View All Specialties
+              </button>
+            </div>
 
-                  <!-- Body -->
-                  <div class="p-1 md:p-3 flex-grow flex flex-col justify-between mt-1 md:mt-0">
+            <!-- Menu Catalog Grouped Sections (12-Column Grid) -->
+            <div v-else key="content" class="space-y-10">
+              <div 
+                v-for="section in groupedMenuSections" 
+                :key="section.key" 
+                class="space-y-4"
+              >
+                <!-- Section Top Header Banner -->
+                <div class="relative bg-white dark:bg-[#1f1428] border-t-4 border-[#863d96] p-4 rounded-2xl border-x border-b border-stone-200/80 dark:border-white/10 shadow-2xs flex flex-col md:flex-row items-start md:items-center justify-between gap-3 overflow-hidden">
+                  <template v-if="section.meta.bgImage">
+                    <img :src="section.meta.bgImage" class="absolute inset-0 w-full h-full object-cover opacity-25 dark:opacity-15 pointer-events-none" />
+                    <div class="absolute inset-0 bg-gradient-to-r from-white via-white/85 to-white/92 dark:from-[#1f1428] dark:via-[#1f1428]/85 dark:to-[#1f1428]/92 pointer-events-none"></div>
+                  </template>
+                  
+                  <div class="flex items-center gap-3 relative z-10">
+                    <div class="w-10 h-10 rounded-xl bg-[#863d96] text-white flex items-center justify-center shrink-0">
+                      <span class="material-symbols-outlined text-xl font-black">{{ section.meta.icon }}</span>
+                    </div>
                     <div>
-                      <h4 @click="openDetailModal(item)" class="font-heading font-extrabold text-[#291830] text-xs sm:text-sm tracking-tight mb-0.5 cursor-pointer hover:text-[#863d96] line-clamp-1">
-                        {{ item.name }}
-                      </h4>
-                      <p class="text-stone-400 text-[10px] sm:text-xs font-sans line-clamp-2 leading-relaxed">
-                        {{ item.description }}
-                      </p>
-
-                      <!-- S / M / L Display -->
-                      <div v-if="item.sizes && item.sizes.length" class="flex flex-wrap items-center gap-1 mt-2">
-                        <span 
-                          v-for="sizeObj in item.sizes" 
-                          :key="sizeObj.name"
-                          class="text-[8.5px] font-heading font-extrabold bg-[#863d96]/10 text-[#863d96] px-1.5 py-0.5 rounded border border-[#863d96]/20 inline-flex items-center gap-0.5"
-                        >
-                          <span class="font-black uppercase text-[8px]">{{ sizeObj.name.toLowerCase().includes('small') ? 'S' : sizeObj.name.toLowerCase().includes('medium') ? 'M' : sizeObj.name.toLowerCase().includes('large') ? 'L' : sizeObj.name }}:</span>
-                          <span class="font-black">${{ typeof sizeObj.price === 'number' ? sizeObj.price.toFixed(2) : sizeObj.price }}</span>
+                      <div class="flex items-center gap-2.5">
+                        <h3 class="font-heading font-black text-[#291830] dark:text-white type-body tracking-tight uppercase">
+                          {{ section.meta.title }}
+                        </h3>
+                        <span class="type-meta text-[#863d96] dark:text-[#fee33c] font-heading font-extrabold tabular-nums">
+                          {{ section.items.length }} items
                         </span>
                       </div>
+                      <p v-if="section.meta.subtitle" class="type-meta font-sans text-stone-500 dark:text-stone-300 mt-0.5 font-medium">
+                        {{ section.meta.subtitle }}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div v-if="section.meta.addons" class="text-[#863d96] dark:text-[#fee33c] type-meta font-heading font-bold flex items-center gap-1.5 relative z-10">
+                    <span class="material-symbols-outlined text-[15px]">tune</span>
+                    <span>{{ section.meta.addons }}</span>
+                  </div>
+                </div>
+
+                <!-- 12-Column Products Grid -->
+                <div class="grid grid-cols-12 gap-3 md:gap-4">
+                  <div 
+                    v-for="item in section.items" 
+                    :key="item.id"
+                    class="col-span-6 md:col-span-4 lg:col-span-3 card-lift bg-white dark:bg-[#1f1428] rounded-2xl overflow-hidden border shadow-xs flex flex-col justify-between"
+                    :class="isItemStacked(item.id) ? 'border-[#863d96] dark:border-[#fee33c] ring-2 ring-[#863d96]/25 dark:ring-[#fee33c]/25' : 'border-stone-200/70 dark:border-white/10'"
+                  >
+                    <!-- Thumbnail -->
+                    <div class="relative h-32 sm:h-38 w-full bg-stone-50 dark:bg-stone-800 overflow-hidden shrink-0" :class="{'opacity-60': item.quantity === 0}">
+                      <div v-if="item.quantity === 0" class="absolute top-2 left-2 bg-rose-600 text-white type-meta font-heading font-black px-2 py-0.5 rounded-md uppercase z-10">
+                        Sold out
+                      </div>
+                      <div v-else-if="item.badge" class="absolute top-2 left-2 bg-[#863d96] text-white type-meta font-heading font-black px-2 py-0.5 rounded-md uppercase z-10">
+                        {{ item.badge }}
+                      </div>
+                      <div class="absolute top-2 right-2 flex items-center gap-1 z-10">
+                        <!-- Stack selection button -->
+                        <button
+                          v-if="item.quantity !== 0"
+                          type="button"
+                          @click.stop="toggleStackItem(item)"
+                          class="btn-tactile w-7 h-7 rounded-full flex items-center justify-center shadow-sm border cursor-pointer"
+                          :class="isItemStacked(item.id) ? 'bg-[#863d96] text-[#fee33c] border-[#863d96]' : 'bg-white/95 dark:bg-[#1a1023]/95 text-stone-500 dark:text-stone-300 border-stone-100 dark:border-white/15'"
+                          :title="isItemStacked(item.id) ? 'Remove from drag stack' : 'Add to drag stack'"
+                        >
+                          <span class="material-symbols-outlined text-[15px]">
+                            {{ isItemStacked(item.id) ? 'layers_clear' : 'layers' }}
+                          </span>
+                        </button>
+                        <!-- Favorite button -->
+                        <button 
+                          @click.stop="toggleFavorite(item)"
+                          class="btn-tactile w-7 h-7 rounded-full bg-white/95 dark:bg-[#1a1023]/95 flex items-center justify-center cursor-pointer shadow-sm border border-stone-100 dark:border-white/15"
+                        >
+                          <span 
+                            class="material-symbols-outlined text-[15px] select-none"
+                            :class="[
+                              isFavorited(item.id) ? 'filled text-rose-500' : 'text-stone-400',
+                              justToggledFavId === item.id ? 'fav-pop' : ''
+                            ]"
+                          >
+                            favorite
+                          </span>
+                        </button>
+                      </div>
+                      <img 
+                        :src="item.image" 
+                        :alt="item.name" 
+                        class="w-full h-full object-cover transition-transform duration-700 hover:scale-105 cursor-pointer"
+                        @click="openDetailModal(item)"
+                        referrerpolicy="no-referrer"
+                      />
                     </div>
 
-                    <div class="flex items-center justify-between pt-2 md:pt-3 mt-2 md:mt-3 border-t border-stone-100/70">
+                    <!-- Body -->
+                    <div class="p-3 flex-grow flex flex-col justify-between">
                       <div>
-                        <span class="text-[7.5px] sm:text-[8px] text-stone-400 font-bold block uppercase tracking-wider">Starting At</span>
-                        <span class="font-heading font-black text-[#863d96] text-xs sm:text-sm">${{ getStartingPrice(item) }}</span>
+                        <h4 @click="openDetailModal(item)" class="font-heading font-extrabold text-[#291830] dark:text-white type-body tracking-tight mb-0.5 cursor-pointer hover:text-[#863d96] dark:hover:text-[#fee33c] line-clamp-1">
+                          {{ item.name }}
+                        </h4>
+                        <p class="text-stone-500 dark:text-stone-300 type-meta font-sans line-clamp-2">
+                          {{ item.description }}
+                        </p>
+
+                        <!-- S / M / L Display -->
+                        <div v-if="item.sizes && item.sizes.length" class="flex flex-wrap items-center gap-1 mt-2">
+                          <span 
+                            v-for="sizeObj in item.sizes" 
+                            :key="sizeObj.name"
+                            class="type-meta font-heading font-bold bg-[#863d96]/10 dark:bg-[#fee33c]/15 text-[#863d96] dark:text-[#fee33c] px-1.5 py-0.5 rounded inline-flex items-center gap-0.5 tabular-nums"
+                          >
+                            <span class="uppercase">{{ sizeObj.name.toLowerCase().includes('small') ? 'S' : sizeObj.name.toLowerCase().includes('medium') ? 'M' : sizeObj.name.toLowerCase().includes('large') ? 'L' : sizeObj.name }}:</span>
+                            <span>${{ typeof sizeObj.price === 'number' ? sizeObj.price.toFixed(2) : sizeObj.price }}</span>
+                          </span>
+                        </div>
                       </div>
 
-                      <div class="flex items-center gap-1 sm:gap-1.5">
-                        <button 
-                          @click="openDetailModal(item)"
-                          class="px-2 py-1 rounded-md bg-stone-50 hover:bg-stone-100 border border-stone-200/60 text-[9px] font-heading font-black text-stone-600 transition-colors cursor-pointer"
-                        >
-                          Details
-                        </button>
-                        <button 
-                          v-if="item.quantity !== 0"
-                          @click="openCustomizer(item)"
-                          class="w-6 h-6 sm:w-7.5 sm:h-7.5 rounded-md bg-[#863d96]/10 hover:bg-[#863d96] text-[#863d96] hover:text-white flex items-center justify-center shadow-2xs border border-[#863d96]/20 transition-all cursor-pointer font-bold shrink-0"
-                        >
-                          <span class="material-symbols-outlined text-[10px] sm:text-xs font-black">add</span>
-                        </button>
+                      <div class="flex items-center justify-between pt-3 mt-3 border-t border-stone-100 dark:border-white/10">
+                        <div>
+                          <span class="type-meta text-stone-400 font-bold block uppercase tracking-wider">From</span>
+                          <span class="font-heading font-black text-[#863d96] dark:text-[#fee33c] type-body tabular-nums">${{ getStartingPrice(item) }}</span>
+                        </div>
+
+                        <div class="flex items-center gap-1.5">
+                          <button 
+                            @click="openDetailModal(item)"
+                            class="btn-tactile px-2.5 py-1 rounded-lg bg-stone-50 dark:bg-white/10 hover:bg-stone-100 dark:hover:bg-white/15 border border-stone-200/70 dark:border-white/15 type-meta font-heading font-bold text-stone-600 dark:text-stone-100 cursor-pointer"
+                          >
+                            Details
+                          </button>
+                          <button 
+                            v-if="item.quantity !== 0"
+                            @click="openCustomizer(item)"
+                            class="btn-tactile w-8 h-8 rounded-lg bg-[#863d96]/10 dark:bg-[#fee33c]/20 hover:bg-[#863d96] dark:hover:bg-[#fee33c] text-[#863d96] dark:text-[#fee33c] hover:text-white dark:hover:text-[#291830] flex items-center justify-center border border-[#863d96]/20 dark:border-[#fee33c]/30 cursor-pointer font-bold shrink-0"
+                          >
+                            <span class="material-symbols-outlined text-[16px] font-black">add</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
                 </div>
               </div>
             </div>
-          </div>
+          </transition>
 
         </div>
 
         <!-- ================= FAVORITES TAB VIEW ================= -->
-        <div v-else-if="activeTab === 'favorites'" class="max-w-7xl mx-auto px-4 py-12 animate-fadeIn">
-          <div class="text-center max-w-3xl mx-auto mb-12 space-y-3">
-            <span class="text-[10px] text-rose-500 bg-rose-50 border border-rose-100 font-heading font-extrabold px-3 py-1 rounded-full uppercase tracking-widest inline-flex items-center gap-1">
-              <span class="material-symbols-outlined text-[12px] animate-pulse">favorite</span> My Sweet Collection
+        <div v-else-if="activeTab === 'favorites'" class="max-w-7xl mx-auto px-4 md:px-6 py-12 animate-fadeIn">
+          <div class="text-center max-w-2xl mx-auto mb-10 space-y-2">
+            <span class="type-meta text-rose-500 font-heading font-extrabold uppercase tracking-widest inline-flex items-center gap-1">
+              My Sweet Collection
             </span>
-            <h2 class="font-heading font-black text-[#291830] text-3xl md:text-4xl tracking-tight leading-none">
+            <h2 class="font-heading font-black text-[#291830] dark:text-white tracking-tight" style="font-size: clamp(1.6rem, 2.8vw, 2.3rem);">
               Your Favorites
             </h2>
-            <p class="text-xs font-sans text-stone-500 leading-relaxed max-w-xl mx-auto">
-              A curated collection of your favorite Jessy Juice boutique crepes, premium milkshakes, thick waffles, and freshly prepared cocktails. Tap the heart again to remove items from your collection.
+            <p class="type-body font-sans text-stone-500 dark:text-stone-300 leading-relaxed max-w-xl mx-auto">
+              Save treats here and tap the stack icon to drag them together into your plate.
             </p>
           </div>
 
           <!-- Empty State -->
-          <div v-if="favorites.length === 0" class="bg-white rounded-3xl border border-stone-200/50 p-12 text-center max-w-lg mx-auto shadow-sm space-y-5 animate-fadeIn">
-            <div class="w-16 h-16 bg-rose-50 rounded-full flex items-center justify-center text-rose-500 border border-rose-100 mx-auto">
+          <div v-if="favorites.length === 0" class="bg-white dark:bg-[#1f1428] rounded-3xl border border-stone-200/60 dark:border-white/10 p-12 text-center max-w-lg mx-auto shadow-sm space-y-5 animate-fadeIn">
+            <div class="w-16 h-16 bg-rose-50 dark:bg-rose-500/15 rounded-full flex items-center justify-center text-rose-500 border border-rose-100 dark:border-rose-500/30 mx-auto">
               <span class="material-symbols-outlined text-3xl">favorite_border</span>
             </div>
             <div class="space-y-2">
-              <h4 class="font-heading font-bold text-stone-700 text-base">Your favorites list is empty</h4>
-              <p class="text-[11px] font-sans text-stone-400 leading-relaxed">
-                Explore our sweet specialty menu and tap the heart on any signature dessert item to save them here for seamless planning and customizing!
+              <h4 class="font-heading font-bold text-stone-700 dark:text-white type-body">Your favorites list is empty</h4>
+              <p class="type-meta font-sans text-stone-400 leading-relaxed">
+                Explore our specialty menu and tap the heart on any item to save it here.
               </p>
             </div>
             <button 
               @click="switchTab('menu')" 
-              class="px-5 py-2.5 bg-[#863d96] hover:bg-[#723281] text-white text-xs font-heading font-extrabold rounded-xl shadow-xs transition-colors cursor-pointer inline-flex items-center gap-1"
+              class="btn-tactile px-5 py-2.5 bg-[#863d96] hover:bg-[#723281] text-white type-meta font-heading font-extrabold rounded-xl shadow-xs cursor-pointer inline-flex items-center gap-1.5"
             >
-              <span class="material-symbols-outlined text-sm">restaurant_menu</span>
+              <span class="material-symbols-outlined text-[16px]">restaurant_menu</span>
               Explore Specialty Menu
             </button>
           </div>
 
-          <!-- Favorites Grid -->
-          <div v-else class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 md:gap-6 animate-fadeIn">
+          <!-- 12-Column Favorites Grid -->
+          <div v-else class="grid grid-cols-12 gap-4 lg:gap-5 animate-fadeIn">
             <div 
               v-for="item in favorites" 
               :key="item.id"
-              class="bg-white rounded-2xl md:rounded-3xl overflow-hidden border border-stone-200/60 shadow-xs hover:shadow-md transition-all duration-300 flex flex-col justify-between p-4 sm:p-5 md:p-0"
+              class="col-span-6 md:col-span-4 lg:col-span-3 card-lift bg-white dark:bg-[#1f1428] rounded-2xl overflow-hidden border shadow-xs flex flex-col justify-between"
+              :class="isItemStacked(item.id) ? 'border-[#863d96] dark:border-[#fee33c] ring-2 ring-[#863d96]/25' : 'border-stone-200/70 dark:border-white/10'"
             >
               <!-- Food Image Thumbnail -->
-              <div class="relative h-[420px] sm:h-40 md:h-44 w-full bg-stone-50 overflow-hidden rounded-xl md:rounded-none shrink-0" :class="{'opacity-60': item.quantity === 0}">
-                <div v-if="item.quantity === 0" class="absolute top-2 left-2 bg-rose-600 text-white text-[8px] md:text-[9px] font-heading font-extrabold tracking-wider px-2 py-0.5 rounded-full uppercase z-10 animate-pulse">
-                  Out of Stock ❌
+              <div class="relative h-40 w-full bg-stone-50 dark:bg-stone-800 overflow-hidden shrink-0" :class="{'opacity-60': item.quantity === 0}">
+                <div v-if="item.quantity === 0" class="absolute top-2 left-2 bg-rose-600 text-white type-meta font-heading font-extrabold px-2 py-0.5 rounded-md uppercase z-10">
+                  Sold out
                 </div>
-                <div v-else-if="item.badge" class="absolute top-2 left-2 bg-[#863d96] text-white text-[8px] md:text-[9px] font-heading font-black tracking-wider px-2 py-0.5 rounded-full uppercase z-10">
+                <div v-else-if="item.badge" class="absolute top-2 left-2 bg-[#863d96] text-white type-meta font-heading font-black px-2 py-0.5 rounded-md uppercase z-10">
                   {{ item.badge }}
                 </div>
                 
-                <!-- Heart toggle inside favorites view -->
-                <button 
-                  @click.stop="toggleFavorite(item)"
-                  class="absolute top-2 right-2 w-6 h-6 sm:w-7.5 sm:h-7.5 rounded-full bg-white/95 hover:bg-white flex items-center justify-center transition-all duration-200 z-10 cursor-pointer shadow-sm border border-stone-100/50 hover:scale-105"
-                  title="Remove from Favorites"
-                >
-                  <span 
-                    class="material-symbols-outlined text-[10px] sm:text-[11px] select-none transition-transform duration-200"
-                    :class="{'filled text-rose-500 scale-105': isFavorited(item.id), 'text-stone-400': !isFavorited(item.id)}"
+                <div class="absolute top-2 right-2 flex items-center gap-1 z-10">
+                  <button
+                    v-if="item.quantity !== 0"
+                    type="button"
+                    @click.stop="toggleStackItem(item)"
+                    class="btn-tactile w-7 h-7 rounded-full flex items-center justify-center shadow-sm border cursor-pointer"
+                    :class="isItemStacked(item.id) ? 'bg-[#863d96] text-[#fee33c] border-[#863d96]' : 'bg-white/95 dark:bg-[#1a1023]/95 text-stone-500 dark:text-stone-300 border-stone-100 dark:border-white/15'"
+                    :title="isItemStacked(item.id) ? 'Remove from drag stack' : 'Add to drag stack'"
                   >
-                    favorite
-                  </span>
-                </button>
+                    <span class="material-symbols-outlined text-[15px]">
+                      {{ isItemStacked(item.id) ? 'layers_clear' : 'layers' }}
+                    </span>
+                  </button>
+                  <button 
+                    @click.stop="toggleFavorite(item)"
+                    class="btn-tactile w-7 h-7 rounded-full bg-white/95 dark:bg-[#1a1023]/95 flex items-center justify-center cursor-pointer shadow-sm border border-stone-100 dark:border-white/15"
+                    title="Remove from Favorites"
+                  >
+                    <span 
+                      class="material-symbols-outlined text-[15px] select-none"
+                      :class="[
+                        isFavorited(item.id) ? 'filled text-rose-500' : 'text-stone-400',
+                        justToggledFavId === item.id ? 'fav-pop' : ''
+                      ]"
+                    >
+                      favorite
+                    </span>
+                  </button>
+                </div>
 
                 <img 
                   :src="item.image" 
@@ -3961,47 +4114,36 @@ function clearCatalogFilters() {
               </div>
 
               <!-- Body -->
-              <div class="p-1 md:p-4 flex-grow flex flex-col justify-between mt-3 md:mt-0">
+              <div class="p-4 flex-grow flex flex-col justify-between">
                 <div>
-                  <h4 @click="openDetailModal(item)" class="font-heading font-extrabold text-[#291830] text-sm sm:text-base tracking-tight mb-1 cursor-pointer hover:text-[#863d96] line-clamp-1">
+                  <h4 @click="openDetailModal(item)" class="font-heading font-extrabold text-[#291830] dark:text-white type-body tracking-tight mb-1 cursor-pointer hover:text-[#863d96] dark:hover:text-[#fee33c] line-clamp-1">
                     {{ item.name }}
                   </h4>
-                  <p class="text-stone-400 text-xs sm:text-xs font-sans line-clamp-2 leading-relaxed">
+                  <p class="text-stone-500 dark:text-stone-300 type-meta font-sans line-clamp-2">
                     {{ item.description }}
                   </p>
                 </div>
 
-                <div class="flex items-center justify-between pt-2.5 md:pt-4 mt-2.5 md:mt-4 border-t border-stone-100/70">
+                <div class="flex items-center justify-between pt-3 mt-3 border-t border-stone-100 dark:border-white/10">
                   <div>
-                    <span class="text-[8px] sm:text-[9px] text-stone-400 font-bold hidden sm:block uppercase tracking-wider">Prices Starts At</span>
-                    <span class="font-heading font-black text-[#863d96] text-xs sm:text-sm">{{ item.priceLabel }}</span>
-                    <p v-if="item.quantity !== undefined" class="text-[8px] sm:text-[9.5px] font-sans font-bold leading-tight mt-0.5" :class="item.quantity === 0 ? 'text-rose-500' : 'text-emerald-600'">
-                      {{ item.quantity === 0 ? 'Out of Stock ❌' : `${item.quantity} left` }}
-                    </p>
+                    <span class="type-meta text-stone-400 font-bold block uppercase tracking-wider">From</span>
+                    <span class="font-heading font-black text-[#863d96] dark:text-[#fee33c] type-body tabular-nums">${{ getStartingPrice(item) }}</span>
                   </div>
 
-                  <div class="flex items-center gap-1.5 sm:gap-1.5">
+                  <div class="flex items-center gap-1.5">
                     <button 
                       @click="openDetailModal(item)"
-                      class="px-2.5 sm:px-2.5 py-1.5 sm:py-1.5 rounded-lg bg-stone-50 hover:bg-stone-100 border border-stone-200/60 text-[10px] sm:text-[10px] font-heading font-black text-stone-600 transition-colors cursor-pointer"
+                      class="btn-tactile px-2.5 py-1 rounded-lg bg-stone-50 dark:bg-white/10 hover:bg-stone-100 dark:hover:bg-white/15 border border-stone-200/70 dark:border-white/15 type-meta font-heading font-bold text-stone-600 dark:text-stone-100 cursor-pointer"
                     >
                       Details
                     </button>
                     <button 
-                      v-if="item.quantity === 0"
-                      disabled
-                      class="w-7 h-7 sm:w-8.5 sm:h-8.5 rounded-lg bg-stone-200 text-stone-400 flex items-center justify-center cursor-not-allowed font-bold shrink-0"
-                      title="Out of stock"
-                    >
-                      <span class="material-symbols-outlined text-xs sm:text-sm font-black">close</span>
-                    </button>
-                    <button 
-                      v-else
+                      v-if="item.quantity !== 0"
                       @click="openCustomizer(item)"
-                      class="w-7 h-7 sm:w-8.5 sm:h-8.5 rounded-lg bg-[#fee33c] hover:bg-[#863d96] text-[#863d96] hover:text-white flex items-center justify-center shadow-xs transition-colors cursor-pointer font-bold shrink-0"
+                      class="btn-tactile w-8 h-8 rounded-lg bg-[#fee33c] hover:bg-[#863d96] text-[#863d96] hover:text-white flex items-center justify-center shadow-xs cursor-pointer font-bold shrink-0"
                       title="Custom Design Platter"
                     >
-                      <span class="material-symbols-outlined text-xs sm:text-sm font-black animate-pulse">add</span>
+                      <span class="material-symbols-outlined text-[16px] font-black">add</span>
                     </button>
                   </div>
                 </div>
@@ -4722,22 +4864,35 @@ function clearCatalogFilters() {
                   </div>
 
                   <div class="space-y-1">
-                    <label class="text-[9px] text-[#863d96] font-heading font-black uppercase tracking-wider block">Email Address <span class="text-rose-500">*</span></label>
+                    <div class="flex items-center justify-between">
+                      <label class="type-meta text-[#863d96] dark:text-[#fee33c] font-heading font-black uppercase tracking-wider">Email Address <span class="text-rose-500">*</span></label>
+                      <span v-if="checkoutEmail" class="type-meta font-sans inline-flex items-center gap-1" :class="isCheckoutEmailValid ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'">
+                        <span class="material-symbols-outlined text-[14px]">{{ isCheckoutEmailValid ? 'check_circle' : 'info' }}</span>
+                        {{ isCheckoutEmailValid ? 'Looks good' : 'Include @ and domain' }}
+                      </span>
+                    </div>
                     <input 
                       v-model="checkoutEmail"
                       type="email"
                       required
-                      placeholder="X"
-                      class="w-full bg-stone-50 border border-stone-200 focus:outline-none focus:ring-2 focus:ring-[#863d96]/20 focus:border-[#863d96] rounded-xl px-3.5 py-2.5 text-xs font-sans transition-all"
+                      placeholder="you@example.com"
+                      class="w-full bg-stone-50 dark:bg-[#2a1c36] text-[#291830] dark:text-white border focus:outline-none focus:ring-2 rounded-xl px-3.5 py-2.5 type-body font-sans transition-all"
+                      :class="checkoutEmail ? (isCheckoutEmailValid ? 'border-emerald-400 focus:ring-emerald-200' : 'border-amber-400 focus:ring-amber-200') : 'border-stone-200 dark:border-white/15 focus:ring-[#863d96]/20 focus:border-[#863d96]'"
                     />
                   </div>
 
                   <!-- Country prefix select + Phone Input -->
                   <div class="space-y-1">
-                    <label class="text-[9px] text-[#863d96] font-heading font-black uppercase tracking-wider block">Phone Number <span class="text-rose-500">*</span></label>
+                    <div class="flex items-center justify-between">
+                      <label class="type-meta text-[#863d96] dark:text-[#fee33c] font-heading font-black uppercase tracking-wider">Phone Number <span class="text-rose-500">*</span></label>
+                      <span v-if="checkoutPhone" class="type-meta font-sans inline-flex items-center gap-1" :class="isCheckoutPhoneValid ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'">
+                        <span class="material-symbols-outlined text-[14px]">{{ isCheckoutPhoneValid ? 'check_circle' : 'info' }}</span>
+                        {{ isCheckoutPhoneValid ? 'Valid number' : 'Enter at least 7 digits' }}
+                      </span>
+                    </div>
                     <div class="flex gap-2">
                       <div class="relative shrink-0 w-24">
-                        <select class="w-full bg-stone-50 border border-stone-200 focus:outline-none focus:ring-2 focus:ring-[#863d96]/20 focus:border-[#863d96] rounded-xl pl-2.5 pr-6 py-2.5 text-xs font-sans transition-all appearance-none cursor-pointer">
+                        <select class="w-full bg-stone-50 dark:bg-[#2a1c36] text-[#291830] dark:text-white border border-stone-200 dark:border-white/15 focus:outline-none focus:ring-2 focus:ring-[#863d96]/20 focus:border-[#863d96] rounded-xl pl-2.5 pr-6 py-2.5 type-meta font-sans transition-all appearance-none cursor-pointer">
                           <option value="+961">🇱🇧 +961</option>
                           <option value="+1">🇺🇸 +1</option>
                           <option value="+33">🇫🇷 +33</option>
@@ -4752,7 +4907,8 @@ function clearCatalogFilters() {
                         type="tel"
                         required
                         placeholder="03 123 456"
-                        class="flex-grow bg-stone-50 border border-stone-200 focus:outline-none focus:ring-2 focus:ring-[#863d96]/20 focus:border-[#863d96] rounded-xl px-3.5 py-2.5 text-xs font-sans transition-all"
+                        class="flex-grow bg-stone-50 dark:bg-[#2a1c36] text-[#291830] dark:text-white border focus:outline-none focus:ring-2 rounded-xl px-3.5 py-2.5 type-body font-sans transition-all"
+                        :class="checkoutPhone ? (isCheckoutPhoneValid ? 'border-emerald-400 focus:ring-emerald-200' : 'border-amber-400 focus:ring-amber-200') : 'border-stone-200 dark:border-white/15 focus:ring-[#863d96]/20 focus:border-[#863d96]'"
                       />
                     </div>
                   </div>
@@ -4991,16 +5147,14 @@ function clearCatalogFilters() {
                 >
                   ← Back
                 </button>
-                <button 
-                  @click="checkoutPlate()"
+                <HoldToConfirmButton
+                  :label="isCheckingOut ? 'Processing...' : 'Confirm Order'"
+                  holding-label="Keep holding to order..."
+                  confirmed-label="Order Confirmed!"
+                  icon="lock"
                   :disabled="isCheckingOut"
-                  class="px-6 py-3 bg-[#863d96] hover:bg-[#723281] disabled:bg-stone-300 text-white font-heading font-black text-[11px] uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shadow-sm hover:translate-x-0.5 active:scale-95 disabled:cursor-not-allowed"
-                >
-                  <span class="material-symbols-outlined text-xs">
-                    {{ isCheckingOut ? 'sync' : 'lock' }}
-                  </span>
-                  {{ isCheckingOut ? 'Processing...' : 'Next' }}
-                </button>
+                  @confirm="checkoutPlate()"
+                />
               </div>
 
             </div>
@@ -5037,37 +5191,37 @@ function clearCatalogFilters() {
         v-if="isCartOpen" 
         class="fixed inset-0 bg-black/60 z-50 flex justify-end"
       >
-        <div class="w-full max-w-md bg-white h-full shadow-2xl flex flex-col animate-slideLeft">
+        <div class="w-full max-w-md bg-white dark:bg-[#1a1023] h-full shadow-2xl flex flex-col animate-slideLeft">
           
           <!-- Header -->
-          <div class="p-5 border-b border-stone-200/50 flex items-center justify-between bg-white select-none">
+          <div class="p-5 border-b border-stone-200/50 dark:border-white/10 flex items-center justify-between bg-white dark:bg-[#1a1023] select-none">
             <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-[#863d96] text-xl">shopping_cart</span>
-              <h4 class="font-heading font-black text-stone-800 text-sm tracking-tight">My Plates & Platter Design</h4>
+              <span class="material-symbols-outlined text-[#863d96] dark:text-[#fee33c] text-xl">shopping_cart</span>
+              <h4 class="font-heading font-black text-stone-800 dark:text-white type-body tracking-tight">My Plates & Platter Design</h4>
             </div>
             <button 
               @click="isCartOpen = false" 
-              class="w-9 h-9 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-500 flex items-center justify-center cursor-pointer"
+              class="btn-tactile w-9 h-9 rounded-full bg-stone-100 dark:bg-white/10 hover:bg-stone-200 dark:hover:bg-white/20 text-stone-500 dark:text-stone-200 flex items-center justify-center cursor-pointer"
             >
               <span class="material-symbols-outlined text-md">close</span>
             </button>
           </div>
 
           <!-- Empty plate & Items list scrollable unified wrapper -->
-          <div class="flex-grow overflow-y-auto p-4 space-y-6 bg-stone-50 scrolling-hide">
+          <div class="flex-grow overflow-y-auto p-4 space-y-6 bg-stone-50 dark:bg-[#140d1a] scrolling-hide">
             
             <!-- Empty state -->
-            <div v-if="cart.length === 0" class="flex flex-col items-center justify-center py-10 text-center select-none bg-stone-50">
-              <div class="w-16 h-16 bg-secondary/15 rounded-full flex items-center justify-center text-[#863d96] mb-4 mx-auto">
+            <div v-if="cart.length === 0" class="flex flex-col items-center justify-center py-10 text-center select-none">
+              <div class="w-16 h-16 bg-secondary/15 rounded-full flex items-center justify-center text-[#863d96] dark:text-[#fee33c] mb-4 mx-auto">
                 <span class="material-symbols-outlined text-3xl">restaurant</span>
               </div>
-              <h5 class="font-heading font-extrabold text-stone-600 text-xs">Your sweet planner plate is currently empty!</h5>
-              <p class="text-[11px] text-stone-400 font-sans max-w-xs mt-1.5 leading-relaxed">
-                Plan custom chocolates, whipped cream waffles, or organic strawberries onto your platter from the Specialties catalog!
+              <h5 class="font-heading font-extrabold text-stone-600 dark:text-stone-200 type-body">Your sweet planner plate is empty</h5>
+              <p class="type-meta text-stone-400 font-sans max-w-xs mt-1.5 leading-relaxed">
+                Plan custom chocolates, whipped cream waffles, or organic strawberries from the Specialties catalog.
               </p>
               <button 
                 @click="isCartOpen = false; switchTab('menu')"
-                class="mt-5 px-5 py-2.5 bg-[#863d96] text-white font-heading font-extrabold text-[10px] rounded-full shadow-sm transition-all hover:bg-[#723281] cursor-pointer"
+                class="btn-tactile mt-5 px-5 py-2.5 bg-[#863d96] text-white font-heading font-extrabold type-meta rounded-full shadow-sm cursor-pointer"
               >
                 Browse specialties
               </button>
@@ -5075,22 +5229,24 @@ function clearCatalogFilters() {
 
             <!-- Items list -->
             <div v-else class="space-y-4">
-              <!-- Clear all bar -->
-              <div class="flex items-center justify-between pb-2 border-b border-stone-200/50">
-                <span class="text-[10px] text-stone-500 uppercase tracking-widest font-heading font-extrabold">Your Plated Items ({{ cartCount }})</span>
-                <button 
-                  @click="clearAllCart()"
-                  class="text-red-500 hover:text-red-700 text-[10px] font-heading font-black flex items-center gap-1 hover:underline cursor-pointer"
-                >
-                  <span class="material-symbols-outlined text-[13px] font-black">delete_sweep</span>
-                  Delete All Items
-                </button>
+              <!-- Clear all bar with Hold to Confirm -->
+              <div class="flex items-center justify-between gap-2 pb-2 border-b border-stone-200/60 dark:border-white/10">
+                <span class="type-meta text-stone-500 dark:text-stone-300 uppercase tracking-wider font-heading font-extrabold tabular-nums">Plated Items ({{ cartCount }})</span>
+                <HoldToConfirmButton
+                  variant="danger"
+                  icon="delete_sweep"
+                  label="Clear Plate"
+                  holding-label="Clearing..."
+                  confirmed-label="Cleared"
+                  :duration="900"
+                  @confirm="clearAllCart()"
+                />
               </div>
 
               <div 
                 v-for="cItem in cart" 
                 :key="cItem.cartKey"
-                class="bg-white rounded-2xl p-4 border border-stone-200/50 shadow-xs flex gap-3.5"
+                class="bg-white dark:bg-[#1f1428] rounded-2xl p-4 border border-stone-200/60 dark:border-white/10 shadow-xs flex gap-3.5"
               >
                 <!-- Thumbnail -->
                 <div class="w-16 h-16 rounded-xl object-cover overflow-hidden bg-stone-100 shrink-0 select-none">
@@ -5432,15 +5588,28 @@ function clearCatalogFilters() {
               </div>
             </div>
 
-            <!-- Customized instructions note -->
+            <!-- Customized instructions note with live feedback -->
             <div class="space-y-1.5">
-              <label class="text-[10px] text-stone-400 font-heading font-black uppercase tracking-wider block">Kitchen Instruction / Customized Notes</label>
+              <div class="flex items-center justify-between">
+                <label class="type-meta text-stone-500 dark:text-stone-300 font-heading font-black uppercase tracking-wider">Kitchen Note</label>
+                <span class="type-meta font-mono tabular-nums" :class="customizationNotes.length > 150 ? 'text-amber-600' : 'text-stone-400'">
+                  {{ customizationNotes.length }}/180
+                </span>
+              </div>
               <textarea 
                 v-model="customizationNotes"
+                maxlength="180"
                 rows="2" 
                 placeholder="e.g. Extra hot milk Belgian sauce on the side please..." 
-                class="w-full bg-stone-50 border border-stone-200 focus:outline-none focus:ring-2 focus:ring-[#863d96]/20 focus:border-[#863d96] rounded-xl px-3 py-2 text-xs font-sans resize-none"
+                class="w-full bg-stone-50 dark:bg-[#2a1c36] text-[#291830] dark:text-white border border-stone-200 dark:border-white/15 focus:outline-none focus:ring-2 focus:ring-[#863d96]/25 focus:border-[#863d96] rounded-xl px-3 py-2 type-body font-sans resize-none"
               ></textarea>
+              <div class="h-0.5 w-full bg-stone-200/60 dark:bg-white/10 rounded-full overflow-hidden">
+                <div
+                  class="h-full live-input-bar rounded-full"
+                  :class="customizationNotes.length > 150 ? 'bg-amber-500' : 'bg-[#863d96] dark:bg-[#fee33c]'"
+                  :style="{ transform: `scaleX(${Math.min(1, customizationNotes.length / 180)})` }"
+                ></div>
+              </div>
             </div>
 
             <!-- Quantity counter -->
@@ -6668,6 +6837,14 @@ function clearCatalogFilters() {
         </div>
       </div>
     </div>
+
+    <!-- Draggable Selection Stacking Tray (Menu & Favorites) -->
+    <SelectionStackTray
+      :selected-items="stackedItems"
+      @remove="id => stackedItems = stackedItems.filter(s => String(s.id) !== String(id))"
+      @clear="clearStack"
+      @commit-stack="commitStackToCart"
+    />
 
   </div>
 </template>

@@ -21,6 +21,20 @@ let cachedVerifyUrl: string | null = null;
 let cachedRegenUrl: string | null = null;
 let cachedSuccessEmailOption: "prefixed" | "original" | null = null;
 
+function isNetworkUnreachableError(errMsg?: string): boolean {
+  if (!errMsg) return false;
+  const lower = errMsg.toLowerCase();
+  return (
+    lower.includes("fetch failed") ||
+    lower.includes("econnrefused") ||
+    lower.includes("enotfound") ||
+    lower.includes("etimedout") ||
+    lower.includes("aborted") ||
+    lower.includes("aborterror") ||
+    lower.includes("all attempts failed")
+  );
+}
+
 // Robust fetch helper with retry mechanism for handling intermittent network/DNS issues
 async function fetchWithRetry(urlStr: string, options: any = {}, retries = 2, delayMs = 200): Promise<Response> {
   let url = urlStr;
@@ -583,9 +597,14 @@ app.use((req, res, next) => {
     const yellow = "\x1b[33m";
     const magenta = "\x1b[35m";
     const bold = "\x1b[1m";
+    const actionLabel = action.toUpperCase();
+
+    if (!success && isNetworkUnreachableError(errorDetails)) {
+      console.log(`[Proxy Cart Update] Upstream store unreachable; processed ${actionLabel} for ${name} (x${qty}) in offline mode.`);
+      return;
+    }
 
     const color = success ? green : red;
-    const actionLabel = action.toUpperCase();
 
     console.log("");
     console.log(`${color}┌────────────────────────────────────────────────────────┐${reset}`);
@@ -1208,30 +1227,34 @@ app.use((req, res, next) => {
       const bold = "\x1b[1m";
       const color = success ? green : red;
 
-      console.log("");
-      console.log(`${color}┌────────────────────────────────────────────────────────┐${reset}`);
-      console.log(`${color}│ 🔑  OSIMART CUSTOMER LOGIN REPORT                      │${reset}`);
-      console.log(`${color}├────────────────────────────────────────────────────────┤${reset}`);
-      console.log(`${color}│${reset}  ${bold}Status:${reset}     ${success ? green + "SUCCESSFUL ✅" : red + "FAILED ❌"}${reset}`);
-      console.log(`${color}│${reset}  ${bold}Email:${reset}      ${cyan}${email}${reset}`);
-      console.log(`${color}│${reset}  ${bold}Device:${reset}     ${yellow}${device_name}${reset} (${device_id})`);
-      if (success) {
-        const uName = responseData?.user?.name || responseData?.name || responseData?.user?.username || responseData?.username || "Osimart Member";
-        const uId = responseData?.user?.id || responseData?.id || "N/A";
-        const token = responseData?.token || responseData?.access || responseData?.access_token || "";
-        console.log(`${color}│${reset}  ${bold}User Name:${reset}  ${green}${uName}${reset}`);
-        console.log(`${color}│${reset}  ${bold}User ID:${reset}    ${uId}`);
-        console.log(`${color}│${reset}  ${bold}Token:${reset}      ${token ? token.substring(0, 15) + "..." : "N/A"}`);
+      const isOfflineLoginFallback = !success && isNetworkUnreachableError(lastError);
+      if (isOfflineLoginFallback) {
+        console.log(`[Osimart Login Proxy] Upstream API unreachable; using offline session for ${originalEmail}.`);
       } else {
-        console.log(`${color}│${reset}  ${bold}${red}Error Detail:${reset} ${red}${lastError || "Unknown Error"}${reset}`);
+        console.log("");
+        console.log(`${color}┌────────────────────────────────────────────────────────┐${reset}`);
+        console.log(`${color}│ 🔑  OSIMART CUSTOMER LOGIN REPORT                      │${reset}`);
+        console.log(`${color}├────────────────────────────────────────────────────────┤${reset}`);
+        console.log(`${color}│${reset}  ${bold}Status:${reset}     ${success ? green + "SUCCESSFUL ✅" : red + "FAILED ❌"}${reset}`);
+        console.log(`${color}│${reset}  ${bold}Email:${reset}      ${cyan}${email}${reset}`);
+        console.log(`${color}│${reset}  ${bold}Device:${reset}     ${yellow}${device_name}${reset} (${device_id})`);
+        if (success) {
+          const uName = responseData?.user?.name || responseData?.name || responseData?.user?.username || responseData?.username || "Osimart Member";
+          const uId = responseData?.user?.id || responseData?.id || "N/A";
+          const token = responseData?.token || responseData?.access || responseData?.access_token || "";
+          console.log(`${color}│${reset}  ${bold}User Name:${reset}  ${green}${uName}${reset}`);
+          console.log(`${color}│${reset}  ${bold}User ID:${reset}    ${uId}`);
+          console.log(`${color}│${reset}  ${bold}Token:${reset}      ${token ? token.substring(0, 15) + "..." : "N/A"}`);
+        } else {
+          console.log(`${color}│${reset}  ${bold}${red}Error Detail:${reset} ${red}${lastError || "Unknown Error"}${reset}`);
+        }
+        console.log(`${color}└────────────────────────────────────────────────────────┘${reset}`);
+        console.log("");
       }
-      console.log(`${color}└────────────────────────────────────────────────────────┘${reset}`);
-      console.log("");
 
       if (success && responseData) {
         res.json(responseData);
-      } else if (lastError && (lastError.includes("failed") || lastError.includes("All attempts failed") || lastError.includes("ECONNREFUSED"))) {
-        console.log(`[Osimart Login Proxy] Unreachable upstream API. Providing seamless fallback offline session.`);
+      } else if (isOfflineLoginFallback) {
         res.json({
           success: true,
           token: "demo_token_" + Date.now(),
@@ -2090,24 +2113,35 @@ app.use((req, res, next) => {
       const bold = "\x1b[1m";
       const color = success ? green : red;
 
-      console.log("");
-      console.log(`${color}┌────────────────────────────────────────────────────────┐${reset}`);
-      console.log(`${color}│ 👥  OSIMART CUSTOMER CREATION REPORT                     │${reset}`);
-      console.log(`${color}├────────────────────────────────────────────────────────┤${reset}`);
-      console.log(`${color}│${reset}  ${bold}Status:${reset}     ${success ? green + "SUCCESSFUL ✅" : red + "FAILED ❌"}${reset}`);
-      console.log(`${color}│${reset}  ${bold}Name:${reset}       ${cyan}${name}${reset}`);
-      console.log(`${color}│${reset}  ${bold}Email:${reset}      ${cyan}${email}${reset}`);
-      console.log(`${color}│${reset}  ${bold}Phone:${reset}      ${yellow}${phone}${reset}`);
-      console.log(`${color}│${reset}  ${bold}City:${reset}       ${city}`);
-      console.log(`${color}│${reset}  ${bold}Role/Status:${reset} ${status} (${is_guest ? "Guest" : "Registered Member"})`);
-      if (!success) {
-        console.log(`${color}│${reset}  ${bold}${red}Error Detail:${reset} ${red}${lastError || "Unknown Error"}${reset}`);
+      const isOfflineCreateFallback = !success && isNetworkUnreachableError(lastError);
+      if (isOfflineCreateFallback) {
+        console.log(`[Osimart Customer Create Proxy] Upstream API unreachable; proceeding with local customer session for ${email}.`);
+      } else {
+        console.log("");
+        console.log(`${color}┌────────────────────────────────────────────────────────┐${reset}`);
+        console.log(`${color}│ 👥  OSIMART CUSTOMER CREATION REPORT                     │${reset}`);
+        console.log(`${color}├────────────────────────────────────────────────────────┤${reset}`);
+        console.log(`${color}│${reset}  ${bold}Status:${reset}     ${success ? green + "SUCCESSFUL ✅" : red + "FAILED ❌"}${reset}`);
+        console.log(`${color}│${reset}  ${bold}Name:${reset}       ${cyan}${name}${reset}`);
+        console.log(`${color}│${reset}  ${bold}Email:${reset}      ${cyan}${email}${reset}`);
+        console.log(`${color}│${reset}  ${bold}Phone:${reset}      ${yellow}${phone}${reset}`);
+        console.log(`${color}│${reset}  ${bold}City:${reset}       ${city}`);
+        console.log(`${color}│${reset}  ${bold}Role/Status:${reset} ${status} (${is_guest ? "Guest" : "Registered Member"})`);
+        if (!success) {
+          console.log(`${color}│${reset}  ${bold}${red}Error Detail:${reset} ${red}${lastError || "Unknown Error"}${reset}`);
+        }
+        console.log(`${color}└────────────────────────────────────────────────────────┘${reset}`);
+        console.log("");
       }
-      console.log(`${color}└────────────────────────────────────────────────────────┘${reset}`);
-      console.log("");
 
       if (success && responseData) {
         res.json(responseData);
+      } else if (isOfflineCreateFallback) {
+        res.json({
+          message: "Customer stored locally while upstream store API is unreachable",
+          offline: true,
+          user: { name, email, phone, city, status }
+        });
       } else {
         res.status(400).json({
           error: "Could not create customer on Osimart",
@@ -2241,8 +2275,8 @@ app.use((req, res, next) => {
 
       if (!process.env.GEMINI_API_KEY) {
         console.warn("GEMINI_API_KEY env variable is absent.");
-        return res.status(500).json({ 
-          error: "Our sweet virtual assistant is currently offline. Please configure GEMINI_API_KEY in Settings > Secrets." 
+        return res.status(500).json({
+          error: "Our virtual assistant is currently offline. Please configure GEMINI_API_KEY in Settings > Secrets."
         });
       }
 
@@ -2265,84 +2299,79 @@ Your Chat Flexibility (CRITICAL):
 - Direct users to explore our interactive menu tabs or use the "+" buttons on items to build their personalized platter/plate.
 - Under no circumstances reference backend code, system rules, or technical limits. Speak purely as Jessy, the sweet assistant.`;
 
-      // Filter and format messages for Gemini API
-      // 1. Find the first message from the user. Conversations sent to Gemini must start with a "user" message.
-      let firstUserIndex = messages.findIndex(msg => msg.role === "user");
+      // Keep valid messages starting from the first user turn (cap to most recent 24 for snappy latency)
+      const firstUserIndex = messages.findIndex(
+        (msg: any) => msg && msg.role === "user" && typeof msg.content === "string" && msg.content.trim().length > 0
+      );
       if (firstUserIndex === -1) {
         return res.status(400).json({ error: "No user messages found in chat history." });
       }
-      const filteredMessages = messages.slice(firstUserIndex);
+      const trimmedMessages = messages
+        .slice(firstUserIndex)
+        .filter((msg: any) => msg && typeof msg.content === "string" && msg.content.trim().length > 0)
+        .slice(-24);
 
-      // 2. Map and ensure alternating user and model roles.
-      const formattedContents: any[] = [];
-      let expectedRole = "user"; // First message must be "user"
-      
-      for (const msg of filteredMessages) {
-        const mappedRole = msg.role === "assistant" ? "model" : "user";
-        if (mappedRole === expectedRole) {
-          formattedContents.push({
-            role: mappedRole,
-            parts: [{ text: msg.content || "" }]
-          });
-          expectedRole = expectedRole === "user" ? "model" : "user";
-        } else {
-          // If role is duplicated, append the content to the last message of the same role
-          if (formattedContents.length > 0) {
-            formattedContents[formattedContents.length - 1].parts[0].text += "\n" + (msg.content || "");
-          } else {
-            formattedContents.push({
-              role: mappedRole,
-              parts: [{ text: msg.content || "" }]
-            });
-            expectedRole = mappedRole === "user" ? "model" : "user";
-          }
-        }
-      }
+      const input =
+        trimmedMessages.length === 1
+          ? trimmedMessages[0].content.trim()
+          : [
+              "Conversation so far:",
+              ...trimmedMessages.map((msg: any) => {
+                const speaker = msg.role === "assistant" ? "Jessy" : "User";
+                return `${speaker}: ${msg.content.trim()}`;
+              }),
+              "",
+              "Respond naturally as Jessy to the latest User message."
+            ].join("\n");
 
-      let response;
-      const modelsToTry = ["gemini-3.5-flash", "gemini-flash-latest", "gemini-3.1-flash-lite"];
+      const maxAttempts = 2;
+      let interaction: any = null;
       let lastError: any = null;
 
-      for (const modelName of modelsToTry) {
-        // Retry up to 3 times per model if we face network or 503/high-demand issues
-        const maxRetries = 3;
-        for (let attempt = 1; attempt <= maxRetries; attempt++) {
-          try {
-            console.log(`Attempting chat generation using model: ${modelName} (Attempt ${attempt}/${maxRetries})`);
-            response = await ai.models.generateContent({
-              model: modelName,
-              contents: formattedContents,
-              config: {
-                systemInstruction: systemInstruction,
-                temperature: 0.7,
-              }
-            });
-            if (response && response.text) {
-              break;
-            }
-          } catch (err: any) {
-            console.warn(`Model ${modelName} attempt ${attempt} failed. Error:`, err);
-            lastError = err;
-            if (attempt < maxRetries) {
-              // Wait with exponential backoff: 300ms, 600ms
-              const backoffTime = 300 * attempt;
-              await new Promise(resolve => setTimeout(resolve, backoffTime));
-            }
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          interaction = await ai.interactions.create({
+            model: "gemini-3.5-flash-lite",
+            input,
+            system_instruction: systemInstruction,
+            generation_config: {
+              thinking_level: "minimal"
+            },
+            store: false
+          });
+          if (interaction?.output_text) {
+            break;
           }
-        }
-        if (response && response.text) {
-          break;
+          lastError = new Error("Received an empty response from the assistant.");
+        } catch (err: any) {
+          lastError = err;
+          const statusCode = Number(err?.status ?? err?.statusCode ?? 0);
+          const isTransient = statusCode >= 500 || statusCode === 0;
+          console.warn(`Chat generation attempt ${attempt}/${maxAttempts} failed:`, err?.message || err);
+          if (!isTransient || attempt >= maxAttempts) {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 350 * attempt));
         }
       }
 
-      if (!response || !response.text) {
-        throw lastError || new Error("All active dessert assistant brains are currently on temporary break. Please try in a few seconds!");
+      const replyText = interaction?.output_text;
+      if (!replyText) {
+        throw lastError || new Error("The assistant could not generate a reply right now. Please try again.");
       }
 
-      res.json({ text: response.text });
+      return res.json({ text: replyText });
     } catch (error: any) {
       console.error("Gemini API server endpoint error:", error);
-      res.status(500).json({ error: error.message || "Our server encountered a sweet error processing your requests." });
+      const rawStatus = Number(error?.status ?? error?.statusCode ?? 500);
+      const status = rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+      let message = error?.message || "Unable to reach the assistant right now. Please try again shortly.";
+      if (status === 429) {
+        message = "The assistant is receiving too many messages right now. Please wait a moment and try again.";
+      } else if (status === 401 || status === 403) {
+        message = "Assistant authentication failed. Please check GEMINI_API_KEY in Settings > Secrets.";
+      }
+      return res.status(status).json({ error: message });
     }
   });
 

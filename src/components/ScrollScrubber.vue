@@ -49,8 +49,8 @@ const scrollSectionHeight = computed(() => {
 });
 const videoOpacity = computed(() => {
   const t = progress.value;
-  const fadeInThreshold = 0.12; // Smooth 12% scroll transition threshold
-  return 0.3 + (0.7 * Math.min(1, t / fadeInThreshold));
+  const fadeInThreshold = 0.08;
+  return 0.88 + (0.12 * Math.min(1, t / fadeInThreshold));
 });
 const isVideoLoaded = ref(false);
 const isDragging = ref(false);
@@ -268,17 +268,17 @@ async function tryRestoreFromCache() {
     }
     
     const cachedVideoBlob = await getCachedVideo();
-    if (cachedVideoBlob && videoElementRef.value) {
-      const objectUrl = URL.createObjectURL(cachedVideoBlob);
-      videoElementRef.value.src = objectUrl;
+    if (cachedVideoBlob && cachedVideoBlob.size > 0 && videoElementRef.value) {
+      if (activeObjectUrl) {
+        URL.revokeObjectURL(activeObjectUrl);
+      }
+      activeObjectUrl = URL.createObjectURL(cachedVideoBlob);
+      isVideoLoadedDirect.value = false;
+      isVideoLoaded.value = false;
+      hasPrimedPlayback = false;
+      videoElementRef.value.src = activeObjectUrl;
+      videoElementRef.value.preload = 'auto';
       videoElementRef.value.load();
-      isVideoLoadedDirect.value = true;
-      isVideoLoaded.value = true;
-      
-      emit('toast', {
-        text: 'Custom slow-motion video loaded successfully from cache!',
-        type: 'success'
-      });
       return true;
     }
   } catch (err) {
@@ -301,11 +301,18 @@ async function clearAllCachedDataDirect() {
     localStorage.removeItem('scrubber_has_custom_video_' + props.videoSrc);
     
     preloadedImages.value = [];
-    isVideoLoaded.value = true;
-    isVideoLoadedDirect.value = true;
+    isVideoLoaded.value = false;
+    isVideoLoadedDirect.value = false;
+    hasPrimedPlayback = false;
+    hasStartedVideoLoad = true;
     
     if (videoElementRef.value) {
+      if (activeObjectUrl) {
+        URL.revokeObjectURL(activeObjectUrl);
+        activeObjectUrl = null;
+      }
       videoElementRef.value.src = props.videoSrc;
+      videoElementRef.value.preload = 'auto';
       videoElementRef.value.load();
     }
     
@@ -341,11 +348,17 @@ async function handleVideoFile(file) {
 
   try {
     if (videoElementRef.value) {
-      const url = URL.createObjectURL(file);
-      videoElementRef.value.src = url;
+      if (activeObjectUrl) {
+        URL.revokeObjectURL(activeObjectUrl);
+      }
+      activeObjectUrl = URL.createObjectURL(file);
+      isVideoLoadedDirect.value = false;
+      isVideoLoaded.value = false;
+      hasPrimedPlayback = false;
+      hasStartedVideoLoad = true;
+      videoElementRef.value.src = activeObjectUrl;
+      videoElementRef.value.preload = 'auto';
       videoElementRef.value.load();
-      isVideoLoadedDirect.value = true;
-      isVideoLoaded.value = true;
       
       // Save original video blob to cache in background
       await saveVideoToCache(file);
@@ -548,16 +561,95 @@ watch(progress, (newVal) => {
 
 // DRAW THE ACTIVE FRAME onto high-performance 2D Canvas / Native Video
 let pendingSeekTime = null;
+let hasPrimedPlayback = false;
+let hasStartedVideoLoad = false;
+let activeObjectUrl = null;
+let visibilityObserver = null;
+
+function isVideoReadyForSeek(video) {
+  return Boolean(
+    video &&
+    isVideoLoadedDirect.value &&
+    video.readyState >= 1 &&
+    Number.isFinite(video.duration) &&
+    video.duration > 0
+  );
+}
+
+function getTargetVideoTime(video, p) {
+  const duration = video.duration;
+  const maxTime = Math.max(0.001, duration - 0.04);
+  return Math.max(0.001, Math.min(maxTime, p * duration));
+}
+
+function onVideoLoadedMetadata() {
+  const video = videoElementRef.value;
+  if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return;
+
+  if (video.videoWidth > 0 && video.videoHeight > 0) {
+    videoRatio.value = video.videoWidth / video.videoHeight;
+    hasRatio.value = true;
+  }
+
+  isVideoLoaded.value = true;
+
+  // Seek just past 0 so frame 0 decodes instead of showing a black frame on Safari/iOS/Chrome
+  const initialTime = getTargetVideoTime(video, progress.value);
+  try {
+    video.currentTime = initialTime;
+  } catch {
+    // Ignore transient seek before data is ready
+  }
+
+  // Safe one-time muted prime so mobile/desktop decoders paint the first frame immediately
+  if (!hasPrimedPlayback && video.readyState < 2) {
+    hasPrimedPlayback = true;
+    const playPromise = video.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise
+        .then(() => {
+          video.pause();
+          video.currentTime = getTargetVideoTime(video, progress.value);
+          isVideoLoadedDirect.value = true;
+          drawFrame();
+        })
+        .catch(() => {
+          // Autoplay restriction is safe to ignore; loadeddata/canplay will reveal frame
+        });
+    }
+  } else if (video.readyState >= 2) {
+    isVideoLoadedDirect.value = true;
+    drawFrame();
+  }
+}
+
+function onVideoLoadedData() {
+  const video = videoElementRef.value;
+  if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return;
+  isVideoLoaded.value = true;
+  isVideoLoadedDirect.value = true;
+  drawFrame();
+}
+
+function onVideoError() {
+  console.warn('ScrollScrubber video failed to load:', props.videoSrc);
+  isVideoLoadedDirect.value = false;
+  isVideoLoaded.value = false;
+  drawFrame();
+}
 
 function onSeeked() {
   const video = videoElementRef.value;
-  if (video && pendingSeekTime !== null) {
+  if (isVideoReadyForSeek(video) && pendingSeekTime !== null) {
     const target = pendingSeekTime;
     pendingSeekTime = null;
-    const duration = video.duration || 6;
-    const boundedTarget = Math.max(0, Math.min(duration - 0.05, target));
-    if (Math.abs(video.currentTime - boundedTarget) > 0.01) {
-      video.currentTime = boundedTarget;
+    const boundedTarget = Math.max(0.001, Math.min(Math.max(0.001, video.duration - 0.04), target));
+    if (Math.abs(video.currentTime - boundedTarget) > 0.015) {
+      try {
+        video.currentTime = boundedTarget;
+      } catch {
+        // Ignore seek errors on detached elements
+      }
     }
   }
 }
@@ -566,14 +658,15 @@ function drawFrame() {
   const video = videoElementRef.value;
   const t = progress.value;
 
-  if (video && isVideoLoadedDirect.value) {
-    const duration = video.duration || 6;
-    const targetTime = Math.max(0, Math.min(duration - 0.05, t * duration));
-    
-    // Smooth, non-congested target rendering using double-buffered seek locks
+  if (isVideoReadyForSeek(video)) {
+    const targetTime = getTargetVideoTime(video, t);
     if (!video.seeking) {
-      if (Math.abs(video.currentTime - targetTime) > 0.01) {
-        video.currentTime = targetTime;
+      if (Math.abs(video.currentTime - targetTime) > 0.015) {
+        try {
+          video.currentTime = targetTime;
+        } catch {
+          // Ignore transient seek failures
+        }
       }
     } else {
       pendingSeekTime = targetTime;
@@ -1098,7 +1191,19 @@ async function compileProceduralLiquidToFrames() {
   }
 }
 
-onMounted(async () => {
+async function startLoadingVideo() {
+  if (hasStartedVideoLoad) return;
+  hasStartedVideoLoad = true;
+
+  const restored = await tryRestoreFromCache();
+  if (!restored && videoElementRef.value) {
+    videoElementRef.value.src = props.videoSrc;
+    videoElementRef.value.preload = 'auto';
+    videoElementRef.value.load();
+  }
+}
+
+onMounted(() => {
   checkScreen();
   // Clean up legacy global cache flag if present to avoid cross-contamination
   if (localStorage.getItem('scrubber_has_custom_video') !== null) {
@@ -1108,34 +1213,40 @@ onMounted(async () => {
   // Listen for scroll and resize
   window.addEventListener('scroll', handleScroll, { passive: true });
   window.addEventListener('resize', handleResize);
-  
-  if (!isTicking) {
-    isTicking = true;
-    tick();
-  }
-  
-  // Try to restore custom video from cache first
-  const restored = await tryRestoreFromCache();
-  if (!restored) {
-    // Direct load of the default local video file
-    if (videoElementRef.value) {
-      videoElementRef.value.src = props.videoSrc;
-      videoElementRef.value.load();
-      isVideoLoadedDirect.value = true;
-      isVideoLoaded.value = true;
-      console.log('Default slow-motion loop loaded: ' + props.videoSrc);
-    }
-  }
+  handleScroll();
 
-  // Force draw initial frame
-  setTimeout(() => {
-    drawFrame();
-  }, 150);
+  // Draw procedural fallback immediately so the stage is never a blank black box
+  drawFrame();
+
+  // Lazy-load video once the user scrolls close to this section (keeps initial load fast)
+  if (typeof IntersectionObserver !== 'undefined' && containerRef.value) {
+    visibilityObserver = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          startLoadingVideo();
+          visibilityObserver?.disconnect();
+          visibilityObserver = null;
+        }
+      },
+      { rootMargin: '800px 0px' }
+    );
+    visibilityObserver.observe(containerRef.value);
+  } else {
+    startLoadingVideo();
+  }
 });
 
 onUnmounted(() => {
   window.removeEventListener('scroll', handleScroll);
   window.removeEventListener('resize', handleResize);
+  if (visibilityObserver) {
+    visibilityObserver.disconnect();
+    visibilityObserver = null;
+  }
+  if (activeObjectUrl) {
+    URL.revokeObjectURL(activeObjectUrl);
+    activeObjectUrl = null;
+  }
   if (rafId) cancelAnimationFrame(rafId);
 });
 </script>
@@ -1179,10 +1290,10 @@ onUnmounted(() => {
           muted
           playsinline
           webkit-playsinline
-          preload="auto"
+          preload="metadata"
           :style="{ 
             display: 'block', 
-            opacity: videoOpacity,
+            opacity: isVideoLoadedDirect ? videoOpacity : 0,
             maskImage: bottomFade === 'none'
               ? 'linear-gradient(to bottom, rgba(0,0,0,0) 0%, rgba(0,0,0,1) 12%, rgba(0,0,0,1) 100%)'
               : 'linear-gradient(to bottom, rgba(0,0,0,0) 0%, rgba(0,0,0,1) 12%, rgba(0,0,0,1) 88%, rgba(0,0,0,0) 100%)',
@@ -1190,6 +1301,10 @@ onUnmounted(() => {
               ? 'linear-gradient(to bottom, rgba(0,0,0,0) 0%, rgba(0,0,0,1) 12%, rgba(0,0,0,1) 100%)'
               : 'linear-gradient(to bottom, rgba(0,0,0,0) 0%, rgba(0,0,0,1) 12%, rgba(0,0,0,1) 88%, rgba(0,0,0,0) 100%)'
           }"
+          @loadedmetadata="onVideoLoadedMetadata"
+          @loadeddata="onVideoLoadedData"
+          @canplay="onVideoLoadedData"
+          @error="onVideoError"
           @seeked="onSeeked"
         ></video>
 

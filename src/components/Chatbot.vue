@@ -53,20 +53,16 @@ async function handleSendMessage(text) {
       body: JSON.stringify({ messages: messages.value })
     });
 
-    if (!response.ok) {
-      throw new Error("Sweet virtual helper took a brief chocolate nap. Please try again soon!");
-    }
-
-    const data = await response.json();
-    if (data.error) {
-      throw new Error(data.error);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.error) {
+      throw new Error(data.error || `Request failed (${response.status}). Please try again.`);
     }
 
     messages.value.push({ role: 'assistant', content: data.text || "I'm sorry, I didn't catch that. Could you please rephrase?" });
   } catch (err) {
     messages.value.push({
       role: 'assistant',
-      content: `🍫 Oh honey, I hit a sweet limit: ${err.message || "Please check your network hookup."}`
+      content: `Sorry, I couldn't answer right now: ${err.message || "Please check your connection and try again."}`
     });
   } finally {
     isLoading.value = false;
@@ -86,7 +82,7 @@ function handleSuggestion(sug) {
     <!-- Chat Window Container -->
     <div 
       v-if="isOpen" 
-      class="w-[325px] sm:w-[380px] h-[480px] bg-white rounded-3xl overflow-hidden shadow-[0_20px_50px_rgba(134,61,150,0.22)] border border-stone-150 flex flex-col mb-4 animate-zoomIn"
+      class="w-[325px] sm:w-[380px] h-[480px] bg-white dark:bg-[#1f1428] rounded-3xl overflow-hidden shadow-[0_20px_50px_rgba(134,61,150,0.22)] border border-stone-150 dark:border-white/15 flex flex-col mb-4 animate-zoomIn"
     >
       <!-- Header -->
       <div class="bg-[#863d96] text-white p-4 flex items-center justify-between shadow-sm relative overflow-hidden">
@@ -115,7 +111,7 @@ function handleSuggestion(sug) {
       <!-- Messages Body -->
       <div 
         ref="chatListContainer" 
-        class="flex-grow overflow-y-auto p-4 space-y-3 bg-[#fffdf5] scrolling-hide"
+        class="flex-grow overflow-y-auto p-4 space-y-3 bg-[#fffdf5] dark:bg-[#140d1a] scrolling-hide"
       >
         <div 
           v-for="(msg, idx) in messages" 
@@ -128,7 +124,7 @@ function handleSuggestion(sug) {
             :class="[
               msg.role === 'user' 
                 ? 'bg-[#863d96] text-white rounded-tr-none' 
-                : 'bg-white text-[#291830] border border-stone-150/65 rounded-tl-none'
+                : 'bg-white dark:bg-[#2a1b36] text-[#291830] dark:text-[#f6f1f8] border border-stone-150/65 dark:border-white/10 rounded-tl-none'
             ]"
           >
             <!-- Render text with basic markdown code formats & emojis -->
@@ -138,37 +134,39 @@ function handleSuggestion(sug) {
 
         <!-- Typing Loading -->
         <div v-if="isLoading" class="flex justify-start">
-          <div class="bg-white border border-stone-150/65 rounded-xl rounded-tl-none px-4 py-3 flex items-center gap-1.5 shadow-xs">
-            <span class="w-1.5 h-1.5 bg-[#863d96] rounded-full animate-bounce" style="animation-delay: 0ms"></span>
-            <span class="w-1.5 h-1.5 bg-[#863d96] rounded-full animate-bounce" style="animation-delay: 150ms"></span>
-            <span class="w-1.5 h-1.5 bg-[#863d96] rounded-full animate-bounce" style="animation-delay: 300ms"></span>
+          <div class="bg-white dark:bg-[#2a1b36] border border-stone-150/65 dark:border-white/10 rounded-xl rounded-tl-none px-4 py-3 flex items-center gap-1.5 shadow-xs">
+            <span class="w-1.5 h-1.5 bg-[#863d96] dark:bg-[#fee33c] rounded-full animate-bounce" style="animation-delay: 0ms"></span>
+            <span class="w-1.5 h-1.5 bg-[#863d96] dark:bg-[#fee33c] rounded-full animate-bounce" style="animation-delay: 150ms"></span>
+            <span class="w-1.5 h-1.5 bg-[#863d96] dark:bg-[#fee33c] rounded-full animate-bounce" style="animation-delay: 300ms"></span>
           </div>
         </div>
       </div>
 
       <!-- Quick suggestions drawer -->
-      <div class="px-4 py-2.5 bg-stone-50 border-t border-b border-stone-150 flex gap-2 overflow-x-auto scrolling-hide">
+      <div class="px-4 py-2.5 bg-stone-50 dark:bg-[#191021] border-t border-b border-stone-150 dark:border-white/10 flex gap-2 overflow-x-auto scrolling-hide">
         <button 
           v-for="sug in suggestions" 
           :key="sug"
+          :disabled="isLoading"
           @click="handleSuggestion(sug)"
-          class="text-[10px] font-heading font-extrabold text-[#863d96] bg-white border border-stone-200 hover:bg-[#fee33c]/20 hover:border-[#eed012] px-3 py-1.5 rounded-full whitespace-nowrap shrink-0 shadow-xs transition-colors cursor-pointer"
+          class="text-[10px] font-heading font-extrabold text-[#863d96] dark:text-[#fee33c] bg-white dark:bg-[#2a1b36] border border-stone-200 dark:border-white/15 hover:bg-[#fee33c]/20 hover:border-[#eed012] px-3 py-1.5 rounded-full whitespace-nowrap shrink-0 shadow-xs transition-colors cursor-pointer disabled:opacity-50"
         >
           {{ sug }}
         </button>
       </div>
 
       <!-- Footer input -->
-      <form @submit.prevent="handleSendMessage(inputMessage)" class="p-3 bg-white border-t border-stone-150 flex gap-2">
+      <form @submit.prevent="handleSendMessage(inputMessage)" class="p-3 bg-white dark:bg-[#1f1428] border-t border-stone-150 dark:border-white/10 flex gap-2">
         <input 
           v-model="inputMessage"
           type="text" 
           placeholder="Ask Jessy anything sweets..." 
-          class="flex-grow bg-stone-50 border border-stone-200 focus:outline-none focus:ring-2 focus:ring-[#863d96]/20 focus:border-[#863d96] rounded-xl px-3 py-2 text-xs placeholder-stone-400 font-sans"
+          class="flex-grow bg-stone-50 dark:bg-[#140d1a] border border-stone-200 dark:border-white/15 text-[#291830] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#863d96]/20 focus:border-[#863d96] rounded-xl px-3 py-2 text-xs placeholder-stone-400 font-sans"
         />
         <button 
           type="submit" 
-          class="w-9 h-9 rounded-xl bg-[#863d96] hover:bg-[#723281] text-white flex items-center justify-center shadow-sm cursor-pointer transition-colors"
+          :disabled="isLoading || !inputMessage.trim()"
+          class="w-9 h-9 rounded-xl bg-[#863d96] hover:bg-[#723281] text-white flex items-center justify-center shadow-sm cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
         >
           <span class="material-symbols-outlined text-sm">send</span>
         </button>
