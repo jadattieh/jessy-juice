@@ -125,10 +125,26 @@ function cleanOsimartCookie(cookieStr: string | undefined): string {
 const FALLBACK_BANNERS = [
   {
     id: "b1",
-    title: "Welcome to Jessy Juice Boutique",
-    description: "Authentic fresh juice cocktails, artisanal crepes & premium gelato in Batroun since 1991.",
-    image: "https://lh3.googleusercontent.com/aida-public/AB6AXuC2TPsBHpBWQ0cxim0z6uvep5-y7aqjcamBgXV6zkl7kBqXEwTTtOkqx9fgfYYhxNCIccj7Nf2DNKPSc2-CzQ1D5BDhhnFe55h3HbgRXLncRDg34optSU8Qp-hXy6JMvhWrTuf8Prx3pDd6EGVfwZuoSNl1GtjFS6pghqxMGUaZCR_EguKVDBxADuD2i17YM4QUTwS7OhsDL-6Dp-fIRCqmVxGXfmLHHSl5BlQR4cVJzSsDKcdhP4EPhZahY1Zb4W48mwpTE8AUUg",
-    button_title: "Order Fresh Juice",
+    title: "Premium Sweet Selection",
+    description: "Step inside our ice-cold, sweet escape on the old coastal street in Batroun. Indulge in warm Belgian crepes, premium loaded waffles, and legendary ashta avocado cocktails!",
+    image: "/assets/honey_strawberries_bg.png",
+    button_title: "Explore Menu",
+    active: true
+  },
+  {
+    id: "b2",
+    title: "Decadent Chocolate Delights",
+    description: "Hand-crafted waffles smothered in rich milk chocolate, topped with fresh strawberries and pure Lebanese cream.",
+    image: "/assets/chocolate_strawberry_slide.png",
+    button_title: "View Specials",
+    active: true
+  },
+  {
+    id: "b3",
+    title: "Premium Sweet Selection",
+    description: "Join us on the sunny old coastal street in Batroun and treat your family to our traditional loaded fruit cocktails.",
+    image: "/assets/premium_dessert_waffles_slide.png",
+    button_title: "Our Story",
     active: true
   }
 ];

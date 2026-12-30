@@ -1598,14 +1598,6 @@ async function fetchOsimartCartFromBackend() {
 }
 
 const displaySlides = computed(() => {
-  if (enableOsimartSync.value && banners.value && banners.value.length > 0) {
-    return banners.value.map((b) => ({
-      title: b.title || 'Premium Sweet Selection',
-      description: b.description || 'Lebanon\'s Premium Sweet Coastal Escape',
-      image: b.image || b.image_url || '/assets/honey_strawberries_bg.png',
-      ctaText: b.button_text || 'Explore Menu',
-    }));
-  }
   return [
     {
       title: 'Premium Sweet Selection',
