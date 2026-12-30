@@ -17,23 +17,30 @@ function openDoors() {
   if (isOpening.value || !isVisible.value) return;
   if (textInterval) clearInterval(textInterval);
   if (holdTimer) clearTimeout(holdTimer);
-  isOpening.value = true;
+  if (finishTimer) clearTimeout(finishTimer);
+
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      isOpening.value = true;
+    });
+  });
+
   finishTimer = setTimeout(() => {
     isVisible.value = false;
     emit('finish');
-  }, 820);
+  }, 2600);
 }
 
 onMounted(() => {
   textInterval = setInterval(() => {
     currentLabel.value = LABELS_SINCE_1991[labelIndex.value % LABELS_SINCE_1991.length];
     labelIndex.value++;
-  }, 150);
+  }, 220);
 
-  // Brief hold so the closed doors & logo register, then smoothly part left & right
+  // Show the closed double doors clearly for 1s, then slowly slide them open left & right
   holdTimer = setTimeout(() => {
     openDoors();
-  }, 380);
+  }, 1000);
 });
 
 onUnmounted(() => {
@@ -53,30 +60,26 @@ onUnmounted(() => {
   >
     <!-- LEFT DOOR PANEL -->
     <div
-      class="door-panel absolute inset-y-0 left-0 w-1/2 bg-[#fffdeb] dark:bg-[#140d1a] border-r border-amber-300/80 dark:border-amber-400/35 shadow-[6px_0_32px_rgba(41,24,48,0.12)] dark:shadow-[6px_0_32px_rgba(0,0,0,0.45)] flex items-center justify-end"
-      :class="isOpening ? '-translate-x-full' : 'translate-x-0'"
+      class="door-panel door-left absolute inset-y-0 left-0 w-1/2 bg-[#fffdeb] dark:bg-[#140d1a] border-r-2 border-amber-300/90 dark:border-amber-400/45 shadow-[8px_0_40px_rgba(41,24,48,0.18)] dark:shadow-[8px_0_40px_rgba(0,0,0,0.55)] flex items-center justify-end"
+      :class="{ 'is-open': isOpening }"
     >
-      <!-- Subtle architectural door frame detail -->
-      <div class="hidden sm:block absolute inset-6 md:inset-10 right-8 md:right-12 border border-[#863d96]/10 dark:border-[#fee33c]/12 rounded-2xl pointer-events-none"></div>
-      <!-- Left door handle -->
-      <div class="mr-3 sm:mr-5 md:mr-7 w-1.5 sm:w-2 h-16 sm:h-20 rounded-full bg-gradient-to-b from-[#fee33c] via-amber-400 to-amber-500 shadow-md"></div>
+      <div class="hidden sm:block absolute inset-6 md:inset-10 right-8 md:right-12 border border-[#863d96]/12 dark:border-[#fee33c]/15 rounded-2xl pointer-events-none"></div>
+      <div class="mr-3 sm:mr-5 md:mr-7 w-2 sm:w-2.5 h-20 sm:h-24 rounded-full bg-gradient-to-b from-[#fee33c] via-amber-400 to-amber-500 shadow-lg"></div>
     </div>
 
     <!-- RIGHT DOOR PANEL -->
     <div
-      class="door-panel absolute inset-y-0 right-0 w-1/2 bg-[#fffdeb] dark:bg-[#140d1a] border-l border-amber-300/80 dark:border-amber-400/35 shadow-[-6px_0_32px_rgba(41,24,48,0.12)] dark:shadow-[-6px_0_32px_rgba(0,0,0,0.45)] flex items-center justify-start"
-      :class="isOpening ? 'translate-x-full' : 'translate-x-0'"
+      class="door-panel door-right absolute inset-y-0 right-0 w-1/2 bg-[#fffdeb] dark:bg-[#140d1a] border-l-2 border-amber-300/90 dark:border-amber-400/45 shadow-[-8px_0_40px_rgba(41,24,48,0.18)] dark:shadow-[-8px_0_40px_rgba(0,0,0,0.55)] flex items-center justify-start"
+      :class="{ 'is-open': isOpening }"
     >
-      <!-- Subtle architectural door frame detail -->
-      <div class="hidden sm:block absolute inset-6 md:inset-10 left-8 md:left-12 border border-[#863d96]/10 dark:border-[#fee33c]/12 rounded-2xl pointer-events-none"></div>
-      <!-- Right door handle -->
-      <div class="ml-3 sm:ml-5 md:ml-7 w-1.5 sm:w-2 h-16 sm:h-20 rounded-full bg-gradient-to-b from-[#fee33c] via-amber-400 to-amber-500 shadow-md"></div>
+      <div class="hidden sm:block absolute inset-6 md:inset-10 left-8 md:left-12 border border-[#863d96]/12 dark:border-[#fee33c]/15 rounded-2xl pointer-events-none"></div>
+      <div class="ml-3 sm:ml-5 md:ml-7 w-2 sm:w-2.5 h-20 sm:h-24 rounded-full bg-gradient-to-b from-[#fee33c] via-amber-400 to-amber-500 shadow-lg"></div>
     </div>
 
-    <!-- CENTER EMBLEM & SEAL (sits over the seam, gently releases as doors open) -->
+    <!-- CENTER EMBLEM & SEAL (fades gently as the doors start parting) -->
     <div
       class="door-seal absolute inset-0 flex flex-col items-center justify-center px-6 text-center pointer-events-none"
-      :class="isOpening ? 'opacity-0 scale-110' : 'opacity-100 scale-100'"
+      :class="{ 'is-open': isOpening }"
     >
       <div class="w-24 h-24 md:w-32 md:h-32 rounded-full bg-[#fee33c] flex items-center justify-center shadow-[0_12px_40px_rgba(254,227,60,0.45)] border-4 border-amber-300 overflow-hidden animate-springZoom relative">
         <div class="absolute inset-0 bg-white/20 animate-ping opacity-40 rounded-full"></div>
@@ -100,16 +103,33 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+/* Use explicit transform rules so Tailwind v4's standalone `translate` property never skips transition */
 .door-panel {
-  transition: transform 780ms cubic-bezier(0.76, 0, 0.24, 1);
+  transform: translate3d(0, 0, 0);
+  transition: transform 2400ms cubic-bezier(0.65, 0, 0.35, 1);
   will-change: transform;
 }
 
+.door-left.is-open {
+  transform: translate3d(-100%, 0, 0);
+}
+
+.door-right.is-open {
+  transform: translate3d(100%, 0, 0);
+}
+
 .door-seal {
+  opacity: 1;
+  transform: scale(1);
   transition:
-    opacity 280ms ease-out,
-    transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 650ms ease-out,
+    transform 800ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: opacity, transform;
+}
+
+.door-seal.is-open {
+  opacity: 0;
+  transform: scale(1.12);
 }
 
 @keyframes springZoom {
@@ -124,11 +144,11 @@ onUnmounted(() => {
 }
 
 .animate-springZoom {
-  animation: springZoom 0.32s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+  animation: springZoom 0.35s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
 }
 
 .animate-stagger-2 {
   opacity: 0;
-  animation: staggerFadeUp 0.26s cubic-bezier(0.16, 1, 0.3, 1) 0.05s forwards;
+  animation: staggerFadeUp 0.28s cubic-bezier(0.16, 1, 0.3, 1) 0.06s forwards;
 }
 </style>
